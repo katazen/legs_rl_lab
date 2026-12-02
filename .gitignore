@@ -39,9 +39,11 @@ docker/.container.cfg
 qoder_conversations.md
 
 # 本地测试、诊断与实验工具（不影响正式训练 / sim2sim / 实机部署入口）
-tests/
+/tests/*
 test/
 test_*.py
+!/tests/test_flat_push_recovery_rewards.py
+!/tests/test_observation_symmetry.py
 debug/
 diagnostics/
 /scripts/check_*.py

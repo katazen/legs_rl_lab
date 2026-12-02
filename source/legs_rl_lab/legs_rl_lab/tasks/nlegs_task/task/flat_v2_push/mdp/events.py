@@ -308,6 +308,7 @@ class StandingPushController:
         self.force = torch.zeros(n, 1, 3, device=device)
         self.torque = torch.zeros_like(self.force)
         self.applied_height = torch.zeros(n, device=device)
+        self.ramp_in_s = torch.full((n,), max(self.dt, float(self.cfg.sustained_ramp_s)), device=device)
         self.prev_force = torch.zeros(n, 1, 3, device=device)
         self.prev_height = torch.zeros(n, device=device)
         self.prev_active = torch.zeros(n, dtype=torch.bool, device=device)
@@ -431,11 +432,12 @@ class StandingPushController:
         sus = active & (self.trial_mode == 1)
         scale[imp] = 1.0
         if sus.any():
-            ramp = max(self.dt, float(self.cfg.sustained_ramp_s))
+            ramp_in_t = self.ramp_in_s[sus].clamp_min(self.dt)
+            ramp_out_t = max(self.dt, float(getattr(self.cfg, "sustained_ramp_out_s", self.cfg.sustained_ramp_s)))
             elapsed = (self.total_steps[sus] - self.remaining_steps[sus] + 1).float() * self.dt
             remain = self.remaining_steps[sus].float() * self.dt
-            ramp_in = (elapsed / ramp).clamp(0.0, 1.0)
-            ramp_out = (remain / ramp).clamp(0.0, 1.0)
+            ramp_in = (elapsed / ramp_in_t).clamp(0.0, 1.0)
+            ramp_out = (remain / ramp_out_t).clamp(0.0, 1.0)
             scale[sus] = torch.minimum(ramp_in, ramp_out)
         scale_v = scale.view(-1, 1, 1)
         self.force = self.peak_force * scale_v
@@ -548,22 +550,40 @@ class StandingPushController:
             lo_a = init_a[0] + f_sus * (max_a[0] - init_a[0])
             hi_a = init_a[1] + f_sus * (max_a[1] - init_a[1])
             acc_sus = (lo_a + torch.rand(m, device=device) * (hi_a - lo_a)).clamp_max(float(cfg.force_max_acceleration))
+            # Gen 3.2：按比例混合快斜坡与慢斜坡持续推，确保慢斜坡有足够平台保持时间
+            slow_prob = float(getattr(cfg, "sustained_slow_prob", 0.0))
+            slow_rng = getattr(cfg, "sustained_slow_ramp_range_s", (0.40, 1.10))
+            fast_rng = getattr(cfg, "sustained_fast_ramp_range_s", (float(cfg.sustained_ramp_s), float(cfg.sustained_ramp_s)))
+            is_slow = torch.rand(m, device=device) < slow_prob
+            ramp_slow = torch.empty(m, device=device).uniform_(float(slow_rng[0]), float(slow_rng[1]))
+            ramp_fast = torch.empty(m, device=device).uniform_(float(fast_rng[0]), float(fast_rng[1]))
+            ramp_in_sel = torch.where(is_slow, ramp_slow, ramp_fast)
+            hold_min = ramp_in_sel + torch.empty(m, device=device).uniform_(0.50, 0.95)
+            d_sus = torch.where(is_slow, torch.maximum(d_sus, hold_min), d_sus)
+            self.ramp_in_s[ids[is_sus]] = ramp_in_sel
             duration[is_sus] = d_sus
             acceleration[is_sus] = acc_sus
+        if imp_mask.any():
+            self.ramp_in_s[ids[imp_mask]] = self.dt
 
         steps = torch.round(duration / self.dt).long().clamp_min(1)
         duration = steps.float() * self.dt
-        # 70% 全向均匀 + 30% 相对机身正后方扇区（±52°）定向加密，补偿 W1196 后跟短（-4 cm vs 前掌 +15.4 cm）的天然难区
+        # 均衡覆盖后向（-4cm 短后跟难区）+ 前向（+15.4cm 长前掌慢推易死蹲区）+ 全向均匀
         angle = 2.0 * math.pi * torch.rand(n_sel, device=device)
         bwd_prob = float(getattr(cfg, "backward_focus_prob", 0.30))
-        if bwd_prob > 0.0:
-            bwd_pick = torch.rand(n_sel, device=device) < bwd_prob
-            if bwd_pick.any():
-                x_u = torch.tensor([[1.0, 0.0, 0.0]], device=device, dtype=torch.float32).expand(int(bwd_pick.sum().item()), 3)
-                fwd_sel = quat_apply(self.asset.data.root_link_quat_w[ids[bwd_pick]], x_u)
+        fwd_prob = float(getattr(cfg, "forward_focus_prob", 0.0))
+        if bwd_prob > 0.0 or fwd_prob > 0.0:
+            u_dir = torch.rand(n_sel, device=device)
+            bwd_pick = u_dir < bwd_prob
+            fwd_pick = (u_dir >= bwd_prob) & (u_dir < (bwd_prob + fwd_prob))
+            focus_mask = bwd_pick | fwd_pick
+            if focus_mask.any():
+                x_u = torch.tensor([[1.0, 0.0, 0.0]], device=device, dtype=torch.float32).expand(int(focus_mask.sum().item()), 3)
+                fwd_sel = quat_apply(self.asset.data.root_link_quat_w[ids[focus_mask]], x_u)
                 base_yaw = torch.atan2(fwd_sel[:, 1], fwd_sel[:, 0])
-                jitter = torch.empty(int(bwd_pick.sum().item()), device=device).uniform_(-0.90, 0.90)
-                angle[bwd_pick] = base_yaw + math.pi + jitter
+                jitter = torch.empty(int(focus_mask.sum().item()), device=device).uniform_(-0.75, 0.75)
+                is_bwd_f = bwd_pick[focus_mask]
+                angle[focus_mask] = base_yaw + torch.where(is_bwd_f, math.pi, 0.0) + jitter
         magnitude = total_mass * acceleration
         force = torch.stack((magnitude * angle.cos(), magnitude * angle.sin(), torch.zeros_like(angle)), dim=1)
         height = torch.empty(n_sel, device=device).uniform_(*cfg.force_height_range)

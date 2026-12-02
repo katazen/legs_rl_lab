@@ -113,19 +113,23 @@ class FlatBodyV2PushRecoveryCfg:
     force_height_range: tuple[float, float] = (0.04, 0.20)
     force_max_acceleration: float = 9.0
 
-    # 70% 瞬态推/拉：Level 0 (0.10~0.34) -> Level 5 (0.42~0.96) m/s（覆盖 6 N 极轻碰到 54 N 强冲量）
+    # 55% 瞬态推/拉：Level 0 (0.10~0.34) -> Level 5 (0.42~0.96) m/s（覆盖 6 N 极轻碰到 54 N 强冲量）
     force_duration_s: tuple[float, float] = (0.12, 0.28)
     initial_impulse_velocity_range: tuple[float, float] = (0.10, 0.34)
     maximum_impulse_velocity_range: tuple[float, float] = (0.42, 0.96)
-    mild_impulse_prob: float = 0.28
+    mild_impulse_prob: float = 0.25
 
-    # 30% 持续推拉拖拽：Level 0 (1.0~1.7 m/s², 0.45~0.90s) -> Level 5 (1.8~3.6 m/s², 0.80~1.40s)
-    sustained_prob: float = 0.30
-    initial_sustained_duration_s: tuple[float, float] = (0.45, 0.90)
-    maximum_sustained_duration_s: tuple[float, float] = (0.80, 1.40)
+    # 45% 持续推拉拖拽（Gen 3.2：40% 快斜坡 0.06-0.18s + 60% 慢斜坡 0.40-1.10s，专治持续慢推死蹲不迈步）
+    sustained_prob: float = 0.45
+    initial_sustained_duration_s: tuple[float, float] = (0.55, 1.00)
+    maximum_sustained_duration_s: tuple[float, float] = (0.85, 1.45)
     sustained_ramp_s: float = 0.06
-    initial_sustained_accel_range: tuple[float, float] = (1.0, 1.7)
-    maximum_sustained_accel_range: tuple[float, float] = (1.8, 3.6)
+    sustained_slow_prob: float = 0.60
+    sustained_slow_ramp_range_s: tuple[float, float] = (0.40, 1.10)
+    sustained_fast_ramp_range_s: tuple[float, float] = (0.06, 0.18)
+    sustained_ramp_out_s: float = 0.10
+    initial_sustained_accel_range: tuple[float, float] = (1.0, 1.5)
+    maximum_sustained_accel_range: tuple[float, float] = (1.1, 2.5)
 
     recovery_grace_s: float = 0.35
     recovery_timeout_s: float = 2.6
@@ -136,15 +140,21 @@ class FlatBodyV2PushRecoveryCfg:
     recovery_settle_cp: float = 0.025
     high_level_probe_prob: float = 0.30
 
-    # Gen 3.1 成比例柔顺 2-3 步补步参数（基于 10.8.86.86 实机轻推反冲分析调优）：
-    # - 触发阈值设在 1.05 m/s²（≈13 N）/ speed 0.16 m/s / CP 0.010 m：过滤 0.3°-0.8° 极轻碰不爆力矩，中推顺势迈步；
-    # - 超前刹停捕获点按速度比例生效（低速 0 cm，高速平滑增至 3-4 cm），轻推轻步、猛推大步；
+    # Gen 3.2 慢推早感知 + 成比例柔顺 2-3 步补步参数（基于 10.8.71.112 实机慢推死蹲分析调优）：
+    # - 实时力触发（非峰值力）+ 新增倾角判据 3.7°（0.065 rad）+ 足底内缩 3.0 cm 触发裕度：慢推前倾不等越过 15.4 cm 脚尖即果断出脚；
+    # - 保留 1.05 m/s² 加速阈值与静站门控，极轻碰不爆力矩、静站 0 误步；
+    # - 确定性破对称死区（|f_y|<=4 N & |roll|<=1° 统一先迈右腿），消除 Stage 2 纯前/纯后慢推的左右均值死蹲；
     # - 撤力后严格保持最多 3 步 / 0.80 s 预算，2-3 步干脆停稳不原地倒腾。
     cp_brake_overshoot_m: float = 0.040
     cp_push_overshoot_m: float = 0.030
+    rec_gait_cp_margin: float = 0.030
     rec_gait_trigger_cp: float = 0.010
     rec_gait_trigger_speed: float = 0.16
+    rec_gait_trigger_tilt: float = 0.065   # ~3.7 deg
     rec_gait_trigger_accel: float = 1.05
+    rec_gait_quiet_release_accel: float = 0.85
+    rec_gait_lat_deadband_n: float = 4.0
+    rec_gait_roll_deadband: float = 0.018  # ~1.0 deg
     rec_gait_stop_cp: float = 0.015
     rec_gait_stop_speed: float = 0.13
     rec_gait_stop_tilt: float = 0.09
@@ -153,7 +163,8 @@ class FlatBodyV2PushRecoveryCfg:
     rec_gait_max_step_s: float = 0.26
     rec_gait_post_push_max_s: float = 0.80
     rec_gait_max_post_push_steps: int = 3
-    backward_focus_prob: float = 0.40
+    backward_focus_prob: float = 0.35
+    forward_focus_prob: float = 0.25
     symmetry_skip_disturbed: bool = True
 
     # 零速初速失衡重置（22% 零速环境带初速开局，兼顾全向跨步训练与高回合存活率）
@@ -469,7 +480,7 @@ class FlatBodyV2PushRewardsCfg:
     recovery_excess_speed = RewTerm(
         func=rewards.recovery_excess_speed_l2,
         weight=-2.5,
-        params={"speed_cap": 0.55},
+        params={"speed_cap": 0.55, "push_speed_cap": 0.65},
     )
     recovery_joint_vel_excess = RewTerm(
         func=rewards.recovery_joint_vel_excess_l2,
@@ -756,7 +767,7 @@ class FlatBodyV2PushPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     clip_actions = 5.0
     check_for_nan = True
     experiment_name = "nlegs_body_flat_v2_push"
-    run_name = "w1196_flat_v2_push_teacher_human3"
+    run_name = "w1196_flat_v2_push_teacher_human4"
     logger = "tensorboard"
     obs_groups = {"actor": ["policy"], "critic": ["critic"]}
     resume = False

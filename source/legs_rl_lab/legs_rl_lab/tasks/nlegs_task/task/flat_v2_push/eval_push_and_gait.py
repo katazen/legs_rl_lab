@@ -597,6 +597,63 @@ def eval_gentle_nudge_gate(run_dir: str, forces=(8, 10, 12, 15), dirs=("fwd", "b
     return results
 
 
+def eval_slow_ramp_suite(
+    run_dir: str,
+    ramps=(0.50, 0.90),
+    forces=(18, 25, 32),
+    dirs=("fwd", "bwd", "left", "right"),
+    seed: int = 0,
+):
+    """Suite 9: Slow-ramp quasi-static sustained push gate (replicating real-robot slow forward/omni push)."""
+    results = []
+    for ramp_s in ramps:
+        t_push = 1.5
+        dur_push = max(1.3, ramp_s + 0.65)
+        total_dur = t_push + dur_push + 2.5
+        for fN in forces:
+            for dname in dirs:
+                ux, uy = _DIR_VECTORS[dname]
+                def f_fn(t, ux=ux, uy=uy, fN=fN, ramp_s=ramp_s, t_push=t_push, dur_push=dur_push):
+                    if t < t_push or t >= t_push + dur_push:
+                        return [0.0, 0.0, 0.0]
+                    r_in = min(1.0, (t - t_push) / ramp_s)
+                    r_out = min(1.0, (t_push + dur_push - t) / 0.10)
+                    r = min(r_in, r_out)
+                    return [fN * r * ux, fN * r * uy, 0.0]
+                res = rollout_episode(run_dir, total_dur, cmd_fn=lambda t: [0.0, 0.0, 0.0], force_fn=f_fn, seed=seed)
+                survived = not res["fell"]
+                st = analyze_steps(res, t_push, total_dur)
+                i0 = int(round(t_push / res["dt"]))
+                fz, sz = res["fz"], res["sole_z"]
+                lift_idx = None
+                for j in range(i0, len(fz)):
+                    if ((fz[j] < 5.0) & (sz[j] > 0.015)).any():
+                        lift_idx = j
+                        break
+                dt_1st = None if lift_idx is None else round(float((lift_idx - i0) * res["dt"]), 2)
+                tilt_1st = None if lift_idx is None else round(
+                    float(np.degrees(np.hypot(res["pitches"][lift_idx], res["rolls"][lift_idx]))), 1
+                )
+                r_obj = res["runner"]
+                j4_ids = [i for i, n in enumerate(r_obj.cfg.joint_names) if n.endswith("4")]
+                end_pre = lift_idx if lift_idx is not None else len(res["q"])
+                max_knee_pre = round(float(res["q"][i0:end_pre, j4_ids].max()), 3) if end_pre > i0 else 0.0
+                results.append({
+                    "ramp_s": ramp_s,
+                    "force_N": fN,
+                    "dir": dname,
+                    "survived": survived,
+                    "fall_t": None if res["fall_t"] is None else round(float(res["fall_t"]), 2),
+                    "steps_15_6": st["steps_15_6"],
+                    "first_step_dt_s": dt_1st,
+                    "tilt_at_first_step_deg": tilt_1st,
+                    "max_knee_pre_step": max_knee_pre,
+                    "max_pitch_deg": round(float(np.degrees(np.abs(res["pitches"][i0:]).max())), 1) if len(res["pitches"]) > i0 else 99.0,
+                    "max_roll_deg": round(float(np.degrees(np.abs(res["rolls"][i0:]).max())), 1) if len(res["rolls"]) > i0 else 99.0,
+                })
+    return results
+
+
 def eval_all(run_dir: str):
     quiet = eval_quiet_stand(run_dir)
     impulse = eval_impulse_suite(run_dir)
@@ -612,6 +669,7 @@ def eval_all(run_dir: str):
     )
     hw_stress = eval_real_hw_double_push(run_dir, seed=0)
     gentle = eval_gentle_nudge_gate(run_dir, seed=0)
+    slow_ramp = eval_slow_ramp_suite(run_dir, seed=0)
 
     return {
         "run_dir": run_dir,
@@ -623,6 +681,7 @@ def eval_all(run_dir: str):
         "dr_stress": {"quiet_stand": dr_quiet, "impulse_35N": dr_imp},
         "real_hw_stress": hw_stress,
         "gentle_nudge": gentle,
+        "slow_ramp": slow_ramp,
     }
 
 
@@ -704,6 +763,16 @@ def print_summary(tag: str, rep: dict):
             pk_rp = max(max(r["max_roll_deg"], r["max_pitch_deg"]) for r in rows)
             sts = [r["steps_15_6"] for r in rows]
             print(f"  {fN:2d}N(0.15s): steps={sts} pk_tau={pk_tau:4.1f}Nm pk_qd={pk_qd:.2f} pk_wz={pk_wz:.2f} pk_R/P={pk_rp:.1f}°")
+    if "slow_ramp" in rep:
+        print("[9. Slow-Ramp Push Gate (0.5s & 0.9s ramp, 4 dirs)]")
+        by_rf = {}
+        for row in rep["slow_ramp"]:
+            by_rf.setdefault((row["ramp_s"], row["force_N"]), []).append(row)
+        for (ramp_s, fN), rows in sorted(by_rf.items()):
+            surv = sum(r["survived"] for r in rows)
+            fails = [r["dir"] for r in rows if not r["survived"]]
+            t1s = [f"{r['dir']}:{r['tilt_at_first_step_deg']}°({r['steps_15_6']}st)" for r in rows if r["tilt_at_first_step_deg"] is not None]
+            print(f"  ramp={ramp_s:.2f}s {fN:2d}N: surv={surv}/{len(rows)} fails={fails} | 1st_tilt=[{', '.join(t1s)}]")
 
 
 def main():

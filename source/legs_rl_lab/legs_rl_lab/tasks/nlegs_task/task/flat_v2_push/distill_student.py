@@ -41,6 +41,7 @@ def parse_args():
     ap.add_argument("--beta-decay-iters", type=int, default=60)
     ap.add_argument("--save-interval", type=int, default=40)
     ap.add_argument("--recovery-weight", type=float, default=6.0)
+    ap.add_argument("--settle-weight", type=float, default=4.0)
     ap.add_argument("--quiet-weight", type=float, default=1.5)
     ap.add_argument("--walk-weight", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=42)
@@ -111,9 +112,11 @@ def main():
         env_cfg.commands.base_velocity.pure_y_ratio = 0.10
         env_cfg.commands.base_velocity.pure_yaw_ratio = 0.10
         env_cfg.push_recovery.high_level_probe_prob = 0.35
-        env_cfg.push_recovery.backward_focus_prob = 0.45
-        env_cfg.push_recovery.sustained_prob = 0.30
-        env_cfg.push_recovery.mild_impulse_prob = 0.30
+        env_cfg.push_recovery.backward_focus_prob = 0.35
+        env_cfg.push_recovery.forward_focus_prob = 0.25
+        env_cfg.push_recovery.sustained_prob = 0.45
+        env_cfg.push_recovery.sustained_slow_prob = 0.60
+        env_cfg.push_recovery.mild_impulse_prob = 0.25
         env_cfg.events.push_robot_moving.interval_range_s = (3.0, 6.0)
         env_cfg.events.push_robot_moving.params["velocity_range"] = {"x": (-0.60, 0.60), "y": (-0.55, 0.55)}
         env = gym.make("nlegs_body_flat_v2_push_teacher", cfg=env_cfg)
@@ -249,9 +252,14 @@ def main():
                         strong_push = ctrl.is_push_active & (push_acc > 0.95)
                     else:
                         strong_push = torch.zeros_like(standing)
-                    still_braking = st["in_recovery_window"] & ((st["speed"] > 0.16) | (st["d_cp_grounded"] > 0.022))
+                    still_braking = st["in_recovery_window"] & (
+                        (st["speed"] > 0.16)
+                        | (st["d_cp_grounded"] > 0.022)
+                        | (st["tilt"] > 0.060)
+                    )
                     is_rec = standing & (st["rec_gait_active"] | strong_push | still_braking)
-                    is_quiet = standing & (~is_rec)
+                    is_settle = standing & (~is_rec) & st["in_recovery_window"]
+                    is_quiet = standing & (~is_rec) & (~is_settle)
 
                     if v2_expert_fn is not None:
                         a_v2 = v2_expert_fn(obs_s)
@@ -264,9 +272,10 @@ def main():
 
                     w = torch.full((N,), float(args.walk_weight), dtype=torch.float32, device=device)
                     w = torch.where(is_quiet, float(args.quiet_weight), w)
+                    w = torch.where(is_settle, float(args.settle_weight), w)
                     w = torch.where(is_rec, float(args.recovery_weight), w)
                     cat = torch.zeros(N, dtype=torch.int8, device=device)
-                    cat = torch.where(is_quiet, torch.tensor(1, dtype=torch.int8, device=device), cat)
+                    cat = torch.where(is_quiet | is_settle, torch.tensor(1, dtype=torch.int8, device=device), cat)
                     cat = torch.where(is_rec, torch.tensor(2, dtype=torch.int8, device=device), cat)
 
                     buf_obs_s[step_i] = obs_s

@@ -269,6 +269,14 @@ def recovery_stability(
     dy_a = torch.maximum(((y_min_all + my_a) - xi_y).clamp_min(0.0), (xi_y - (y_max_all - my_a)).clamp_min(0.0))
     d_cp_all_feet = torch.hypot(dx_a, dy_a)
 
+    # 2b) 带足底安全内缩裕度的早触发 CP 距离（仅用于补步触发判据，避免前掌 15.4 cm 慢推拖到脚尖才出脚）
+    trig_margin = float(getattr(cfg, "rec_gait_cp_margin", 0.030))
+    mx_t = torch.minimum(torch.full_like(hx_a, trig_margin), 0.45 * hx_a)
+    my_t = torch.minimum(torch.full_like(hy_a, trig_margin), 0.45 * hy_a)
+    dx_t = torch.maximum(((x_min_all + mx_t) - xi_x).clamp_min(0.0), (xi_x - (x_max_all - mx_t)).clamp_min(0.0))
+    dy_t = torch.maximum(((y_min_all + my_t) - xi_y).clamp_min(0.0), (xi_y - (y_max_all - my_t)).clamp_min(0.0))
+    d_cp_trigger_all_feet = torch.hypot(dx_t, dy_t)
+
     gravity = asset.data.projected_gravity_b
     speed_m = com_vel_w[:, :2].norm(dim=1)
     tilt_m = torch.atan2(gravity[:, :2].norm(dim=1), -gravity[:, 2])
@@ -328,8 +336,9 @@ def recovery_stability(
     dy_b = torch.maximum(((y_min_all + my_a) - xi_by).clamp_min(0.0), (xi_by - (y_max_all - my_a)).clamp_min(0.0))
     d_cp_braking_all_feet = torch.hypot(dx_b, dy_b)
 
-    # 外力正施加或闭环补步钟激活期间直接将 quiet 上限压至 0.10，0 延迟解除站立刚性惩罚墙
-    quiet = torch.where(is_push_active | rec_gait_active, torch.minimum(quiet, torch.full_like(quiet, 0.10)), quiet)
+    # 仅在实时外力超过可感知阈值或闭环补步钟激活期间将 quiet 上限压至 0.10（保证慢斜坡严格因果、不提前松绑站姿）
+    effective_push = is_push_active & (push_acc_m > float(getattr(cfg, "rec_gait_quiet_release_accel", 0.85)))
+    quiet = torch.where(effective_push | rec_gait_active, torch.minimum(quiet, torch.full_like(quiet, 0.10)), quiet)
     # 关键防作弊门控：仅在真实受外力/失衡恢复窗内允许柔性松绑惩罚墙，无外力静站一律保持满额 1.0 锁直站姿
     relax_quiet = torch.where(in_recovery_window, quiet, torch.ones_like(quiet))
 
@@ -353,6 +362,7 @@ def recovery_stability(
         "d_cp_grounded": d_cp_grounded,
         "d_cp_margin_grounded": d_cp_margin_grounded,
         "d_cp_all_feet": d_cp_all_feet,
+        "d_cp_trigger_all_feet": d_cp_trigger_all_feet,
         "d_cp_braking_all_feet": d_cp_braking_all_feet,
         "xi_w": xi_w,
         "xi_brake_w": xi_brake_w,
@@ -410,7 +420,7 @@ def track_lin_vel_xy_exp(
         else:
             strong_push = st["is_push_active"]
         scale = torch.where(
-            standing & strong_push,
+            standing & (strong_push | st["rec_gait_active"]),
             torch.zeros_like(rew),
             torch.where(
                 standing & st["is_push_active"],
@@ -1122,14 +1132,23 @@ def recovery_extra_steps_penalty(
 def recovery_excess_speed_l2(
     env: ManagerBasedRLEnv,
     speed_cap: float = 0.55,
+    push_speed_cap: float | None = None,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """持续推拉软限速阻尼：允许 <=0.55 m/s 的顺势跨步泄力（0 惩罚），仅抑制持续推拉下失控加速到 1.5-2.2 m/s 跑飞。"""
+    """持续推拉软限速阻尼：施力期允许顺势连走泄力（<=push_speed_cap），撤力后迅速收紧至 speed_cap 刹停。"""
     if not _push_recovery_enabled(env):
         return torch.zeros(env.num_envs, device=env.device)
     st = recovery_stability(env, asset_cfg)
     active = ((gait_motion_weight(env) == 0.0) & st["in_recovery_window"]).float()
-    excess = (st["speed"] - float(speed_cap)).clamp_min(0.0)
+    if push_speed_cap is not None:
+        cap = torch.where(
+            st["is_push_active"],
+            torch.full_like(st["speed"], float(push_speed_cap)),
+            torch.full_like(st["speed"], float(speed_cap)),
+        )
+    else:
+        cap = float(speed_cap)
+    excess = (st["speed"] - cap).clamp_min(0.0)
     return excess.square() * active
 
 

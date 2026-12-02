@@ -66,7 +66,8 @@ class FlatBodyPushEnv(ManagerBasedRLEnv):
             masses = controller._cached_total_mass
             if masses is None:
                 masses = controller._total_mass(torch.arange(self.num_envs, device=self.device))
-            push_accel = controller.peak_force[:, 0, :2].norm(dim=-1) / masses.clamp_min(1.0)
+            # Gen 3.2：使用实时外力 controller.force（非未来峰值 peak_force），确保慢斜坡推力严格因果、无提前泄漏
+            push_accel = controller.force[:, 0, :2].norm(dim=-1) / masses.clamp_min(1.0)
             post_push_expired = (~is_push) & controller.pending & (
                 controller.recovery_time > float(getattr(cfg, "rec_gait_post_push_max_s", 0.85))
             )
@@ -87,10 +88,18 @@ class FlatBodyPushEnv(ManagerBasedRLEnv):
         max_post_steps = int(getattr(cfg, "rec_gait_max_post_push_steps", 3))
         budget_exhausted = (~is_push) & (self._rec_post_push_clock_steps >= max_post_steps)
 
+        trig_cp = float(getattr(cfg, "rec_gait_trigger_cp", 0.010))
+        trig_speed = float(getattr(cfg, "rec_gait_trigger_speed", 0.16))
+        trig_tilt = float(getattr(cfg, "rec_gait_trigger_tilt", 0.065))
+        trig_accel = float(getattr(cfg, "rec_gait_trigger_accel", 1.05))
+        quiet_rel_acc = float(getattr(cfg, "rec_gait_quiet_release_accel", 0.85))
+        d_cp_trig = st.get("d_cp_trigger_all_feet", st["d_cp_all_feet"])
+
         need_step = allow_rec_gait & (~budget_exhausted) & (
-            (st["d_cp_all_feet"] > float(getattr(cfg, "rec_gait_trigger_cp", 0.008)))
-            | (st["speed"] > float(getattr(cfg, "rec_gait_trigger_speed", 0.13)))
-            | (is_push & (push_accel > float(getattr(cfg, "rec_gait_trigger_accel", 0.65))))
+            (d_cp_trig > trig_cp)
+            | (st["speed"] > trig_speed)
+            | (st["tilt"] > trig_tilt)
+            | (is_push & (push_accel > trig_accel))
         )
         both_grounded = st["in_contact"].all(dim=1)
         settled_stop = (
@@ -108,21 +117,30 @@ class FlatBodyPushEnv(ManagerBasedRLEnv):
             self._rec_gait_active[turn_off] = False
             self._rec_step_timer[turn_off] = 0.0
 
-        # 新进入补步状态：按推力/CP 方向确定首迈腿（向左推先迈左脚，向右/纯前/纯后先迈右脚 -> 零交叉且顺势消力）
+        # 新进入补步状态：明显侧推/侧倾迈同侧腿；纯前/纯后对称走廊内统一先迈右腿，消除 Stage 2 蒸馏左右均值死蹲
         turn_on = (~self._rec_gait_active) & need_step
         if turn_on.any():
             foot_c = st["foot_center_local"]
             mid_y = 0.5 * (foot_c[:, 0, 1] + foot_c[:, 1, 1])
-            cp_left = (st["xi_local"][:, 1] - mid_y) > 0.012
+            cp_dy = st["xi_local"][:, 1] - mid_y
+            cp_left = cp_dy > 0.025
+            lat_deadband = float(getattr(cfg, "rec_gait_lat_deadband_n", 4.0))
+            roll_deadband = float(getattr(cfg, "rec_gait_roll_deadband", 0.018))
+            g_y = self.scene["robot"].data.projected_gravity_b[:, 1]  # g_y > 0 表示向左倾
+            sagittal_left = g_y > roll_deadband
+            cp_choice = torch.where(cp_dy.abs() > 0.025, cp_left, sagittal_left)
             if controller is not None:
-                # 若外力正施加，直接将外力旋到 base-yaw 系判左右，避免首帧 CP 尚未偏出时误判
-                f_w = controller.peak_force[:, 0, :2]
+                f_w = controller.force[:, 0, :2]
                 cos_y, sin_y = st["base_yaw_cs"][:, 0], st["base_yaw_cs"][:, 1]
                 f_y_local = -sin_y * f_w[:, 0] + cos_y * f_w[:, 1]
-                push_left = f_y_local > 1.5
-                choose_left = torch.where(is_push, push_left, cp_left)
+                push_choice = torch.where(
+                    f_y_local > lat_deadband,
+                    torch.ones_like(is_push),
+                    torch.where(f_y_local < -lat_deadband, torch.zeros_like(is_push), sagittal_left),
+                )
+                choose_left = torch.where(is_push, push_choice, cp_choice)
             else:
-                choose_left = cp_left
+                choose_left = cp_choice
             self._rec_gait_active[turn_on] = True
             self._rec_step_timer[turn_on] = 0.0
             self._rec_swing_leg[turn_on] = choose_left[turn_on].long()
@@ -145,9 +163,10 @@ class FlatBodyPushEnv(ManagerBasedRLEnv):
                         self._rec_post_push_clock_steps[post_push_done] += 1
                     within_budget = is_push | (self._rec_post_push_clock_steps < max_post_steps)
                     keep_going = step_done & within_budget & (
-                        is_push
+                        (is_push & ((push_accel > quiet_rel_acc) | (st["tilt"] > trig_tilt) | (d_cp_trig > trig_cp)))
                         | (st["d_cp_all_feet"] > float(getattr(cfg, "rec_gait_stop_cp", 0.015)))
                         | (st["speed"] > float(getattr(cfg, "rec_gait_stop_speed", 0.13)))
+                        | (st["tilt"] > float(getattr(cfg, "rec_gait_stop_tilt", 0.09)))
                     )
                     stop_now = step_done & (~keep_going)
                     if keep_going.any():
