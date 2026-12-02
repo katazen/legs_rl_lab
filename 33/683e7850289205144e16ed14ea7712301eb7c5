@@ -1,0 +1,426 @@
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/events.py
+  s_823f79bf5ba124::t_198d46213fcf45 7,46-164,166-206,214,216-263,266-270,284-343,345-355
+  s_823f79bf5ba124::t_b8f2e6a3159068 11,207-213,215
+  s_823f79bf5ba124::t_3e9e7da259cb43 165,271-283,344,356
+  s_823f79bf5ba124::t_af1c827629b9f2 264-265
+  s_823f79bf5ba124::t_9f7d002d6510bd 2-6,8-10,12-27,29-45
+  s_823f79bf5ba124::t_dd0fe134b3b026 1,28
+  s_823f79bf5ba124::t_5c41177de1080e 357-359
+  h_d698c05df35737 360-371
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/rewards.py
+  s_823f79bf5ba124::t_9f7d002d6510bd 2-6,12-14,17,19,21-23,111-114,124-125,133-134,145-147,152-182,198-199,216,232-265,272-273,281,297-300,303-305,311-312,457-462,470-471,490-494,534-535,545,555-564,567-573,577-588,610-634,641-654,659-678,681-711,713-719,726-753
+  s_823f79bf5ba124::t_2134bd933393d0 135-142,149-151
+  s_823f79bf5ba124::t_34ea3d3dc354c3 310,326,331-333,344-347,350-411,413-433,454-456,464-469,472-484,486,489,501,514-519,523-533,765
+  s_823f79bf5ba124::t_b578d895945a18 15,266-268,270-271,274-277,286-296
+  s_823f79bf5ba124::t_fdf80a413aee2c 348-349
+  s_823f79bf5ba124::t_03087f0eab1c17 7-8,10,16,24-110
+  s_823f79bf5ba124::t_565b35ad84e443 536-537,539,541-542,546,548
+  s_823f79bf5ba124::t_844a61b890d255 1,566,575-576,589-597,608,657-658
+  s_823f79bf5ba124::t_d051a045792dd0 314-315
+  s_823f79bf5ba124::t_9adfdbb914d383 9,11,324,328,330,335-336,341,343
+  s_823f79bf5ba124::t_6127c04ff9e08e 313,316-320,434-453
+  s_823f79bf5ba124::t_edd1e79b92d7d0 321-323,325,327,329,334,337-340,342
+  s_823f79bf5ba124::t_dd0fe134b3b026 18,20,269,463,495,565,574,635-640,656,712
+  s_823f79bf5ba124::t_ff23bd0f2db97f 538,540,543-544,547,549-554
+  s_823f79bf5ba124::t_e7fd4689f530e8 115-117,121-123
+  s_823f79bf5ba124::t_056aeccdc6f780 126-128,130-132
+  s_823f79bf5ba124::t_507923331bb106 143-144
+  s_823f79bf5ba124::t_f66372dbaa48df 148
+  s_823f79bf5ba124::t_a88037bf2e3bbe 183-185,195-197
+  s_823f79bf5ba124::t_ee6803eaf7d740 200-202,213-215
+  s_823f79bf5ba124::t_a4b712a3082a05 217-219,229-231
+  s_823f79bf5ba124::t_63d449a2dae2b9 278-280
+  s_823f79bf5ba124::t_c739872da3a974 282-285
+  s_823f79bf5ba124::t_672bd3933d475b 301-302
+  s_823f79bf5ba124::t_af899426bfe53f 306-309
+  s_823f79bf5ba124::t_ee9d44143099d0 412
+  s_823f79bf5ba124::t_895acccd081c2c 485
+  s_823f79bf5ba124::t_8219de4302be87 487-488
+  s_823f79bf5ba124::t_915ad17a8bf3e7 496-500
+  s_823f79bf5ba124::t_a7254bb0b7dc03 502-504,511-513
+  s_823f79bf5ba124::t_2e5120ea8c5fa1 520-522
+  s_823f79bf5ba124::t_b6e6a2c099a9e6 598-600,605-607
+  s_823f79bf5ba124::t_0589dcadf33533 609
+  s_823f79bf5ba124::t_d59197bbf23f72 655
+  s_823f79bf5ba124::t_91a34cab798cd3 679-680
+  s_823f79bf5ba124::t_e88a276443dffd 720-725
+  s_823f79bf5ba124::t_af4ed33cdced40 754-756,762-764
+  h_d698c05df35737 118-120,129,186-194,203-212,220-228,505-510,601-604,757-761
+deploy/imu_ws/src/wit_ros2_imu/wit_ros2_imu/wit_ros2_imu.py
+  s_823f79bf5ba124::t_964780f5ff0663 16,29,52,60-62,116-117,120-134,170,172-177
+source/legs_rl_lab/legs_rl_lab/utils/export_deploy_cfg.py
+  s_823f79bf5ba124::t_4fc4a456750fc4 108-112
+deploy/rl_real_py/rl_real_py/multi_task.py
+  s_823f79bf5ba124::t_96845b6a58ce5e 92,103-105,206,366,393
+  s_823f79bf5ba124::t_f185e2dec1e0f0 109
+  s_823f79bf5ba124::t_d45fe2b83a7e2d 58-71
+  s_823f79bf5ba124::t_0a2b73cd878d23 1,102,117,295-300,360,370,372-379,388-392,408
+  s_823f79bf5ba124::t_190834b0576cd9 108,140-150,172-175,211-221,285
+  s_823f79bf5ba124::t_91b113f9e8329b 365,367
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/terminations.py
+  s_823f79bf5ba124::t_dd0fe134b3b026 1,6,20
+  s_823f79bf5ba124::t_9f7d002d6510bd 2-5,7-19,21-26
+deploy/start_gamepad.sh
+  s_823f79bf5ba124::t_a8208ad2d9db9f 1-7
+deploy/install_boot_service.sh
+  s_823f79bf5ba124::t_3d9df7d0d485f6 17-32
+  s_823f79bf5ba124::t_86e0b56a476f68 5-6
+  s_823f79bf5ba124::t_8aec71510d5061 1-4,7-16,33-36
+deploy/control_ws/src/armcontrol/integration/serial_backlog_pty.cpp
+  s_823f79bf5ba124::t_f96f18860178e0 1-139,151-192
+  s_823f79bf5ba124::t_b7118a4a358a10 140-150
+deploy/rl_real_py/configs/common.yaml
+  s_823f79bf5ba124::t_ff6ce21de51a25 11
+  s_823f79bf5ba124::t_d45fe2b83a7e2d 16-19
+  s_823f79bf5ba124::t_91b113f9e8329b 10,26
+deploy/start_motor_gate.sh
+  s_823f79bf5ba124::t_8aec71510d5061 1-12
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/body_env.py
+  s_823f79bf5ba124::t_d0de337c59d7c0 48-49,52
+  s_823f79bf5ba124::t_d01ee4a1e744c2 1,7,13,60
+  s_823f79bf5ba124::t_198d46213fcf45 6,14-47,50-51,53-59
+  s_823f79bf5ba124::t_0b0413753cf85b 2-5,8-12
+  s_823f79bf5ba124::t_614bf1b5896950 61-63
+  h_d698c05df35737 64-66
+deploy/control_ws/src/armcontrol/include/armcontrol/motor_protocol.h
+  s_823f79bf5ba124::t_675c9b4ae43759 56-57,63,65-70,98-102,108,181,183-194,197,199-200,202-203,226,228-229
+  s_823f79bf5ba124::t_5aa158f911afaf 182,195-196,198,227
+  s_823f79bf5ba124::t_6e4f16603d0d71 130,132-134
+  s_fd536b54b6776a::t_32758a0c23d460 64
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/sim2sim_body.py
+  h_d698c05df35737 1-851
+deploy/README.md
+  s_823f79bf5ba124::t_91b113f9e8329b 87,108-109
+  s_823f79bf5ba124::t_a8208ad2d9db9f 102,105
+  s_823f79bf5ba124::t_123ec40ea4e9fd 146
+  s_823f79bf5ba124::t_7966f3f4285419 71-79,95,99
+  s_823f79bf5ba124::t_96845b6a58ce5e 88,110,112
+  s_823f79bf5ba124::t_fe163dac7c80a0 106
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/__init__.py
+  s_823f79bf5ba124::t_dd0fe134b3b026 1
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/README_body.md
+  s_823f79bf5ba124::t_62506ef235e5a3 44
+  s_823f79bf5ba124::t_524d03a60a4a56 31
+  s_823f79bf5ba124::t_ec390f27c0d5d6 3,7-10,12,14,16,18,20-23,25,27,29,33,35,37,47,49
+  s_823f79bf5ba124::t_2ab0361393d664 5-6
+  s_823f79bf5ba124::t_9ee660ed64d6cd 11,40,43
+  s_823f79bf5ba124::t_6cfb1d24b8118c 45
+  s_823f79bf5ba124::t_f30fe8fbba133a 46
+scripts/rsl_rl/cli_args.py
+  s_823f79bf5ba124::t_5f0419521a7402 32-33,35
+  s_823f79bf5ba124::t_8cc122275cd4d0 34
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/__init__.py
+  s_823f79bf5ba124::t_d01ee4a1e744c2 5
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/curriculums.py
+  s_823f79bf5ba124::t_dd0fe134b3b026 1,9-10
+  s_823f79bf5ba124::t_9f7d002d6510bd 2-8,11-65
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/symmetry.py
+  s_823f79bf5ba124::t_9f7d002d6510bd 2,6,39-40,42-44,47,49,54-68,91-112,116-117,121-124,163-196
+  s_823f79bf5ba124::t_1fdd1a534ce767 21
+  s_823f79bf5ba124::t_dd0fe134b3b026 1,3-5,7-20,24-38,41,45-46,48,50-53,69-90,113-115,118-120,125-162
+  s_823f79bf5ba124::t_b3c0b501a7f690 22-23
+deploy/control_ws/src/armcontrol/include/armcontrol/serial_port.h
+  s_823f79bf5ba124::t_578997e31c2aa0 12-13,45-55
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/gait.py
+  s_823f79bf5ba124::t_dd0fe134b3b026 4-5,9-10,15,22-23,80-81,83,86-89,92-93,95-113
+  s_823f79bf5ba124::t_d2316a11a802d5 11-14,16-21,82,94
+  s_823f79bf5ba124::t_ed1017c9fb76bd 27-28,32-40,60-69,84,90,121
+  s_823f79bf5ba124::t_3e3f27f036dc3e 118-119
+  s_823f79bf5ba124::t_9f7d002d6510bd 1-3,6-8,85,114-117,120,123-125
+  s_823f79bf5ba124::t_d051a045792dd0 24-26,29-31,41-59,70-79,91,122
+deploy/rl_real_py/rl_real_py/rl_real_common.py
+  s_823f79bf5ba124::t_f4ba4e5aa10224 42-44,168,264-265
+  s_823f79bf5ba124::t_489913b57ae42b 64-66,81-85,170-174,257,261,266-268,327-328
+  s_823f79bf5ba124::t_f185e2dec1e0f0 551-552
+  s_823f79bf5ba124::t_30cc69181bf1d1 410-427,440
+  s_823f79bf5ba124::t_927f6a8c6e944c 40,45-46,49-50,52-55,80,169,260
+  s_823f79bf5ba124::t_0e12ed4042d31c 39,41,47-48,51,56-63,67-79,86-96,167,175,256,258-259,262-263,269
+  s_823f79bf5ba124::t_2306777ac28c5c 23,335-336,341,366-370,392-394,405-408,439,441-442,446-447,452,464,467-504,506-509,517,524-525,533-534,538-550,553-555,637-639
+  s_823f79bf5ba124::t_bb31f23fb0c842 22,387-390
+  s_823f79bf5ba124::t_0a2b73cd878d23 532,535-537,556-557
+  s_823f79bf5ba124::t_ee524722883f57 409
+deploy/stop_real.sh
+  s_823f79bf5ba124::t_8aec71510d5061 7-8,10-16,38-39,48
+  s_823f79bf5ba124::t_86e0b56a476f68 9
+deploy/nlegs-real.service
+  s_823f79bf5ba124::t_f8084c92a243de 5-6
+  s_823f79bf5ba124::t_8aec71510d5061 1-4,7-15
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/reward_manager.py
+  s_823f79bf5ba124::t_b578d895945a18 21
+  s_823f79bf5ba124::t_d01ee4a1e744c2 1,3,7,11-12,14,47-48
+  s_823f79bf5ba124::t_edd1e79b92d7d0 18,20,22,44-46
+  s_823f79bf5ba124::t_a89aeec917d617 8,10,16-17,19,23-43
+  s_823f79bf5ba124::t_e03cb3625235ea 2,4-6,9,13,15
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/observations.py
+  s_823f79bf5ba124::t_d2316a11a802d5 48,79-81
+  s_823f79bf5ba124::t_992395b4631413 19
+  s_823f79bf5ba124::t_b3c0b501a7f690 50,52-53,64-65,68-73
+  s_823f79bf5ba124::t_dd0fe134b3b026 4,13,20-21,33,46-47,51,78,82
+  s_823f79bf5ba124::t_d051a045792dd0 11,49,56,62,66
+  s_823f79bf5ba124::t_9f7d002d6510bd 1-3,5-10,12,14-18,22-30,32,38-39,74-77,83
+  s_823f79bf5ba124::t_ed1017c9fb76bd 54-55,57-61,63,67
+  s_823f79bf5ba124::t_677ce442e0731e 31
+  s_823f79bf5ba124::t_a29d1b3afeafdd 34-37
+  s_823f79bf5ba124::t_b1b63a5bb97084 40-45
+deploy/control_ws/src/armcontrol/integration/motor_gate_pty.py
+  s_823f79bf5ba124::t_b7f091b365f3ec 1-33,35-65,76-103,106-110,112-141,146-166,180,182-245,247-257
+  s_823f79bf5ba124::t_83f99560c2f65d 74-75
+  s_823f79bf5ba124::t_e898374dfe2787 34,66-73,167-179,181,246
+  s_823f79bf5ba124::t_cff96c4978cd58 104-105,111,142-145
+deploy/control_ws/src/armcontrol/src/arm_control_node.cpp
+  s_823f79bf5ba124::t_3b0f363deb8e61 198-200,202-205
+  s_823f79bf5ba124::t_3f3a3aeeae4a80 4,14,99-104,109-125,127,130-135,145-157,169-194,196-197,201,206-234,236-242,248-276
+  s_823f79bf5ba124::t_19dac8972365d3 89-91
+  s_823f79bf5ba124::t_c500547cc5844d 158-168,304-308,316-317,319,323-324,492,496,501,660-662
+  s_823f79bf5ba124::t_1284e086ea4650 303,309-314,318,325-327,371-372,405-429,446-449,655-659,663-664
+  s_823f79bf5ba124::t_1a831f1bed1935 142,235,243-247
+  s_823f79bf5ba124::t_17ce5eb16039a9 80,92,105-108,195,286-302,315,320-322
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/commands.py
+  s_823f79bf5ba124::t_dd0fe134b3b026 1,42,44
+  s_823f79bf5ba124::t_d051a045792dd0 22-24,27-29,47
+  s_823f79bf5ba124::t_9f7d002d6510bd 2-3,5,9,39-41
+  s_823f79bf5ba124::t_ed1017c9fb76bd 25-26
+  s_823f79bf5ba124::t_d2316a11a802d5 4,6-8,10-21,30-38,43,45-46
+  s_823f79bf5ba124::t_a6bb87bfc0f5af 48-50
+  h_d698c05df35737 51-109
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/README.md
+  s_cf85670bd2c507::t_ed9d153f47f24f 1-71
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/mdp/actions.py
+  s_823f79bf5ba124::t_9f7d002d6510bd 2-3,5-15
+  s_823f79bf5ba124::t_dd0fe134b3b026 1,4
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/body_env_cfg.py
+  s_823f79bf5ba124::t_c467568823778b 46-47
+  s_823f79bf5ba124::t_a65afc1bd3b06e 22,44,120,158,192,208,242,281,298-300,303,317-324,530-531
+  h_d698c05df35737 550
+  s_823f79bf5ba124::t_ab67d1f5c2a5f4 239,283-286
+  s_823f79bf5ba124::t_e3dffe7acf0123 211-212
+  s_823f79bf5ba124::t_565b35ad84e443 410
+  s_823f79bf5ba124::t_d40351b7633f9f 49,58,336,338-339,391,405,424-425,427-428,430-431,438,463,476,484,493,506,508,511,513,515,522
+  s_823f79bf5ba124::t_1907cb02d94512 65,67,69-74,77-81,345-346,356-357,360,465-467,473,559
+  s_823f79bf5ba124::t_9f7d002d6510bd 42,218,256,268,271,282,301,533,651
+  s_823f79bf5ba124::t_b3c0b501a7f690 48,61,355,359
+  s_823f79bf5ba124::t_3bd1cd8f80c4c5 33,62-64,101,136,142-143,148,154-155,171,174-175,181,187-189,234,237-238,397,416,420,444,448,452,458,517-518,534-535,537
+  s_823f79bf5ba124::t_c35934f07c99fa 45,59-60,197-202,258,443
+  s_823f79bf5ba124::t_844a61b890d255 259,304,325,440-441
+  s_823f79bf5ba124::t_b4e844e75c6df7 434
+  s_823f79bf5ba124::t_adbff04aa2916d 66
+  s_823f79bf5ba124::t_1be1f0e4dbd28f 68
+  s_823f79bf5ba124::t_eef3cd7958eda9 75-76
+  s_823f79bf5ba124::t_2e10849931d354 100
+  s_823f79bf5ba124::t_1f18706adfed34 102-103
+  s_823f79bf5ba124::t_2383a3609650fc 133-135
+  s_823f79bf5ba124::t_45e8983c1c7190 137-141
+  s_823f79bf5ba124::t_3c8576fb913069 144-147
+  s_823f79bf5ba124::t_4f6a932270cc79 149-153
+  s_823f79bf5ba124::t_47653e9bbd69b0 156
+  s_823f79bf5ba124::t_b8b3dfcfc0379c 159
+  s_823f79bf5ba124::t_fac3b7e8890973 168-170
+  s_823f79bf5ba124::t_7613a8c80e1b79 172-173
+  s_823f79bf5ba124::t_9a71e44108888c 176-180
+  s_823f79bf5ba124::t_0299fb8f8ae2b5 182-186
+  s_823f79bf5ba124::t_056e285b22c9c6 190
+  s_823f79bf5ba124::t_170c443588b4f3 231-233
+  s_823f79bf5ba124::t_192b847e278967 235-236
+  s_823f79bf5ba124::t_bcf6e19f725b3f 240
+  s_823f79bf5ba124::t_dea0b44a73e3a1 260-262
+  s_823f79bf5ba124::t_eddfdc6094b31b 302
+  s_823f79bf5ba124::t_8c8b8f7bf7452d 315-316
+  s_823f79bf5ba124::t_f948623fa21518 335
+  s_823f79bf5ba124::t_97682d0caba032 337
+  s_823f79bf5ba124::t_9e0f48f21e5bf6 340-342
+  s_823f79bf5ba124::t_b222ac7a42de85 347-348
+  s_823f79bf5ba124::t_ecd409b0379e0d 352-354
+  s_823f79bf5ba124::t_347a622ad63ca4 358
+  s_823f79bf5ba124::t_29ee7d583e0552 361-363,388-390
+  s_823f79bf5ba124::t_50c0029eb2969f 392-396
+  s_823f79bf5ba124::t_3127c04650b0b0 398-400
+  s_823f79bf5ba124::t_5d7549fc7dc151 403-404
+  s_823f79bf5ba124::t_3edfd27964bc50 409
+  s_823f79bf5ba124::t_6731bf43658dc7 411-415
+  s_823f79bf5ba124::t_1f6681fbd41f1f 417-419
+  s_823f79bf5ba124::t_b3653ca5551ef0 423
+  s_823f79bf5ba124::t_fcf85ca0cd54d7 426
+  s_823f79bf5ba124::t_73c1231f5650e0 429
+  s_823f79bf5ba124::t_ac3c2a19ce9ab3 432-433
+  s_823f79bf5ba124::t_0d04a737837300 439
+  s_823f79bf5ba124::t_4f35064a78ce8c 442
+  s_823f79bf5ba124::t_d2ee6fe0a70e87 445-446
+  s_823f79bf5ba124::t_6a60d4ebec3d6a 449-451
+  s_823f79bf5ba124::t_c76d8cc76c3f2d 453-457
+  s_823f79bf5ba124::t_c603359cc4197a 464
+  s_823f79bf5ba124::t_f3a8df26444ce1 468-472
+  s_823f79bf5ba124::t_e0602302693b13 485
+  s_823f79bf5ba124::t_e7574c9c60b63d 494
+  s_823f79bf5ba124::t_bde5d81156343d 507
+  s_823f79bf5ba124::t_8a31996906e2de 509-510
+  s_823f79bf5ba124::t_5f1fefc6b37e26 516
+  s_823f79bf5ba124::t_3409c8d241a168 519-521
+  s_823f79bf5ba124::t_784ebc1146fdb7 536
+  s_823f79bf5ba124::t_44ef1d36188498 560-561
+  s_823f79bf5ba124::t_7417b6c9a6fd71 650
+  h_d698c05df35737 1-17,40,54,56,86,116,118,124-126,132,167,216,221-226,230,244-245,251-254,263-264,279,292,296,343,350-351,364-387,401,407,436,460-461,480,491,500-501,504,543,548,565-566,568,585,603,609-610,614,625-626
+scripts/rsl_rl/train.py
+  s_823f79bf5ba124::t_5f0419521a7402 153-159
+  s_823f79bf5ba124::t_658fe28e59b036 185-187
+  s_823f79bf5ba124::t_191b57c2987b2e 183-184
+  s_823f79bf5ba124::t_f2da191791f290 188-190
+  h_d698c05df35737 191-195
+deploy/start_real.sh
+  s_823f79bf5ba124::t_f156dbfdf6bc3d 166
+  s_823f79bf5ba124::t_b845f976d098e0 64-74,81-89
+  s_823f79bf5ba124::t_811fe0ea8b328d 109,122
+  s_823f79bf5ba124::t_f8084c92a243de 34-37,126
+  s_823f79bf5ba124::t_f7c4ad956a2c18 2,14-16,23,25,28,38-58,79,94-96,101,118-121,123-125,127-130,153,164,168
+  s_823f79bf5ba124::t_96845b6a58ce5e 165
+  s_823f79bf5ba124::t_a8208ad2d9db9f 136
+  s_823f79bf5ba124::t_86e0b56a476f68 10,17-18
+deploy/control_ws/src/armcontrol/CMakeLists.txt
+  s_823f79bf5ba124::t_06844c2e07d1bc 50-51
+  s_823f79bf5ba124::t_154ee5a18c9385 52-58
+  s_823f79bf5ba124::t_ba5580c4aa5608 40,42-47
+  s_823f79bf5ba124::t_5c89ab8fd4a3d9 48-49
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/sim2sim_body.py
+  s_823f79bf5ba124::t_27d33f2a5f8e1c 50,385-387,402-406,419,434-438,578,582,588-591,819-820,841
+  s_823f79bf5ba124::t_927f6a8c6e944c 361,366-367,370-371,373-376,401,433,581
+  s_823f79bf5ba124::t_49ab6cac05bf11 5,8,323,327,814,831
+  s_823f79bf5ba124::t_ff6ce21de51a25 11,51
+  s_823f79bf5ba124::t_8d916f43e059c4 328,481,494,810
+  s_823f79bf5ba124::t_55bd198954749e 1,10,16-20,24,26-27,29-32,34-46,54-322,324-326,329-343,418,422-430,440-480,482-493,495-525,527-528,532-576,593-617,619-696,698-809,832,835,839
+  s_823f79bf5ba124::t_f4ba4e5aa10224 363-365,432,586-587
+  s_823f79bf5ba124::t_0e12ed4042d31c 360,362,368-369,372,377-384,388-400,407-417,431,439,577,579-580,583-585,592,697
+  s_823f79bf5ba124::t_19e65a5bbc0dd9 12
+  s_823f79bf5ba124::t_1bb435afd99c3f 47-49
+  s_823f79bf5ba124::t_1ab5433d801198 52-53
+  s_823f79bf5ba124::t_a09dfb5516a750 420-421
+  s_823f79bf5ba124::t_9994cb8c5fab5c 618
+  s_823f79bf5ba124::t_92743affd61e8b 821-822
+  s_823f79bf5ba124::t_c8ff25fd0de4c6 842-844
+  h_d698c05df35737 845-846
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196.urdf
+  s_cf85670bd2c507::t_3f7df2961be862 1-359
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196.xml
+  s_cf85670bd2c507::t_e6882e8aa5facc 1-112
+.gitignore
+  h_d698c05df35737 130,144-155,173
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/nlegs_v2.py
+  h_d698c05df35737 88-125
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196.urdf
+  h_d698c05df35737 1,8-10,13,24-26,40-42,56-58,72-74,88-90,104,106,120-122,136-138,152-154,168-170,184-186,200,202,217,223-224,229-230,235-236,241-242,247-248,253-254,259-260,265-266,271-272,277-278,283-284,286
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196.xml
+  h_d698c05df35737 1,35-37,39,41-43,45-47,49-51,53-55,57-59,73-75,77-79,81-83,85-87,89-91,93-95,97-102,111
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/.asset_hash
+  h_d698c05df35737 1
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/config.yaml
+  h_d698c05df35737 1-13
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/__init__.py
+  h_d698c05df35737 1
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/nlegs_v3.py
+  h_d698c05df35737 1-103
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/.asset_hash
+  h_d698c05df35737 1
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/config.yaml
+  h_d698c05df35737 1-13
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196_scene.xml
+  h_d698c05df35737 1-36
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/__init__.py
+  h_d698c05df35737 1-23
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/body_env.py
+  h_d698c05df35737 1-233
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/body_env_cfg.py
+  h_d698c05df35737 1-797
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/distill_student.py
+  h_d698c05df35737 1-378
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/eval_push_and_gait.py
+  h_d698c05df35737 1-736
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/export_checkpoint.py
+  h_d698c05df35737 1-84
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/__init__.py
+  h_d698c05df35737 1
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/actions.py
+  h_d698c05df35737 1-15
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/commands.py
+  h_d698c05df35737 1-109
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/curriculums.py
+  h_d698c05df35737 1-65
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/events.py
+  h_d698c05df35737 1-769
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/gait.py
+  h_d698c05df35737 1-125
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/observations.py
+  h_d698c05df35737 1-137
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/reward_manager.py
+  h_d698c05df35737 1-48
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/rewards.py
+  h_d698c05df35737 1-1175
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/symmetry.py
+  h_d698c05df35737 1-202
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v2_push/mdp/terminations.py
+  h_d698c05df35737 1-26
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/__init__.py
+  h_d698c05df35737 1-12
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/body_env.py
+  h_d698c05df35737 1-66
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/body_env_cfg.py
+  h_d698c05df35737 1-617
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/__init__.py
+  h_d698c05df35737 1
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/actions.py
+  h_d698c05df35737 1-15
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/commands.py
+  h_d698c05df35737 1-109
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/curriculums.py
+  h_d698c05df35737 1-65
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/events.py
+  h_d698c05df35737 1-371
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/gait.py
+  h_d698c05df35737 1-125
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/observations.py
+  h_d698c05df35737 1-83
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/reward_manager.py
+  h_d698c05df35737 1-48
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/rewards.py
+  h_d698c05df35737 1-766
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/symmetry.py
+  h_d698c05df35737 1-196
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/mdp/terminations.py
+  h_d698c05df35737 1-26
+source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat_v3/sim2sim_body.py
+  h_d698c05df35737 1-852
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "33683e7850289205144e16ed14ea7712301eb7c5",
+  "prompts": {},
+  "humans": {
+    "h_d698c05df35737": {
+      "author": "woan <377801872@qq.com>"
+    }
+  },
+  "sessions": {
+    "s_823f79bf5ba124": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a185be-a9a5-7582-833b-c6fac060ab99",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "woan <377801872@qq.com>"
+    },
+    "s_cf85670bd2c507": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a18258-8df9-74e2-a1a4-f0cb0e875b78",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "woan <377801872@qq.com>"
+    },
+    "s_fd536b54b6776a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1345d-dd5e-7022-8b6b-844b5e5363c4",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "woan <377801872@qq.com>"
+    }
+  }
+}
