@@ -8,16 +8,13 @@
 **/*.dmp
 **/.thumbs
 
-# No USD files allowed in the repo
+# No USD files allowed in the repo (except active nlegs_v2 W1196 asset)
 **/*.usd
 **/*.usda
 **/*.usdc
 **/*.usdz
 **/*.usd.bak
-
-# 例外: nlegs 自包含资产包 USD 需入库 (assets/nlegs/nlegs.py 加载 mjcf/nlegs/nlegs.usd)
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs/mjcf/nlegs/**/*.usd
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs/mjcf/nlegs_limit/**/*.usd
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/**/*.usd
 
 # Python
 .DS_Store
@@ -89,24 +86,8 @@ deploy/pose_logs/
 # Pre-Trained Checkpoints
 /.pretrained_checkpoints/
 
-# 仅同步当前 Mimic 数据、两段动作预览及起身生成器引用的 v2 源数据。
-/datasets/*
-!/datasets/stand_to_crouch_v2/
-!/datasets/stand_to_crouch_v3/
-!/datasets/crouch_to_stand_v2/
-/datasets/*/*
-!/datasets/stand_to_crouch_v2/motion.npz
-!/datasets/stand_to_crouch_v2/metadata.json
-!/datasets/stand_to_crouch_v3/motion.npz
-!/datasets/stand_to_crouch_v3/mimic_motion.npz
-!/datasets/stand_to_crouch_v3/metadata.json
-!/datasets/stand_to_crouch_v3/preview.mp4
-!/datasets/stand_to_crouch_v3/preview.gif
-!/datasets/crouch_to_stand_v2/motion.npz
-!/datasets/crouch_to_stand_v2/mimic_motion.npz
-!/datasets/crouch_to_stand_v2/metadata.json
-!/datasets/crouch_to_stand_v2/preview.mp4
-!/datasets/crouch_to_stand_v2/preview.gif
+# Datasets & external data
+/datasets/
 
 # Docker history
 .isaac-lab-docker-history
@@ -115,61 +96,7 @@ deploy/pose_logs/
 **/tactile_record/*
 **/gelsight_r15_data/*
 
-# ===== 同步 nlegs、Mimic、G1 任务及所需机器人配置与资产;
-# amp/amp_engineai/sysid 及其脚本不再入库 (本地文件保留) =====
-source/legs_rl_lab/legs_rl_lab/tasks/*
-!source/legs_rl_lab/legs_rl_lab/tasks/__init__.py
-!source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/
-!source/legs_rl_lab/legs_rl_lab/tasks/mimic_task/
-!source/legs_rl_lab/legs_rl_lab/tasks/g1_task/
-source/legs_rl_lab/legs_rl_lab/tasks/g1_task/**/plot_gravity_y.py
-source/legs_rl_lab/legs_rl_lab/tasks/g1_task/**/gravity_y_plot*.png
-source/legs_rl_lab/legs_rl_lab/assets/*
-!source/legs_rl_lab/legs_rl_lab/assets/__init__.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/
-!source/legs_rl_lab/legs_rl_lab/assets/robots/
-source/legs_rl_lab/legs_rl_lab/assets/robots/*
-!source/legs_rl_lab/legs_rl_lab/assets/robots/__init__.py
-!source/legs_rl_lab/legs_rl_lab/assets/robots/g123.py
-source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/*
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/__init__.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/nlegs_v2.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/*.xml
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/*.urdf
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/meshes/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/meshes/*.stl
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/**/*.usd
-source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/*
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/__init__.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/nlegs_v3.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/README.md
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/*.xml
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/*.urdf
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/meshes/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/meshes/*.stl
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/figures/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/figures/*.png
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/**/*.usd
-source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/*
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/__init__.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/nlegs_body.py
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/meshes/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/
-source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/*
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/*.xml
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/nlegs_body/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/nlegs_body/**/*.usd
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/nlegs_body_base2kg/
-!source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/mjcf/nlegs_body_base2kg/**/*.usd
-source/legs_rl_lab/legs_rl_lab/amp/
-source/legs_rl_lab/legs_rl_lab/amp_engineai/
-scripts/amp/
-scripts/amp_engineai/
+# Active robot assets (nlegs_v2 W1196) and local sysid scratch
 deploy/sysid/
 deploy/SYSID_HANDOFF.md
 /tmp/
