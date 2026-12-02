@@ -127,6 +127,7 @@ source/legs_rl_lab/legs_rl_lab/assets/*
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs/
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/
 !source/legs_rl_lab/legs_rl_lab/assets/robots/
 source/legs_rl_lab/legs_rl_lab/assets/robots/*
 !source/legs_rl_lab/legs_rl_lab/assets/robots/__init__.py
@@ -140,6 +141,18 @@ source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/*
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/meshes/*.stl
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/**/*.usd
+source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/*
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/__init__.py
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/nlegs_v3.py
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/README.md
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/*.xml
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/*.urdf
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/meshes/
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/meshes/*.stl
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/figures/
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/figures/*.png
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/**/*.usd
 source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/*
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/__init__.py
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_body/nlegs_body.py
@@ -157,3 +170,4 @@ scripts/amp/
 scripts/amp_engineai/
 deploy/sysid/
 deploy/SYSID_HANDOFF.md
+/tmp/

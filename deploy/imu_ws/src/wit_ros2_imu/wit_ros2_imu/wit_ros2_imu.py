@@ -13,6 +13,7 @@ buff = {}
 angularVelocity = [0, 0, 0]
 acceleration = [0, 0, 0]
 angle_degree = [0, 0, 0]
+last_gyro_time = None
 
 
 # 定义IMU驱动节点类
@@ -25,7 +26,7 @@ def check_sum(list_data, check_data):
 
 
 def handle_serial_data(raw_data):
-    global buff, key, angle_degree, acceleration, angularVelocity
+    global buff, key, angle_degree, acceleration, angularVelocity, last_gyro_time
     angle_flag = False
     buff[key] = raw_data
 
@@ -48,6 +49,7 @@ def handle_serial_data(raw_data):
             if check_sum(data_buff[0:10], data_buff[10]):
                 angularVelocity = [hex_to_short(data_buff[2:10])[i] / 32768.0 * 2000 * math.pi / 180 for i in
                                    range(0, 3)]
+                last_gyro_time = time.monotonic()
 
             else:
                 print('0x52 Check failure')
@@ -55,7 +57,9 @@ def handle_serial_data(raw_data):
         elif buff[1] == 0x53:
             if check_sum(data_buff[0:10], data_buff[10]):
                 angle_degree = [hex_to_short(data_buff[2:10])[i] / 32768.0 * 180 for i in range(0, 3)]
-                angle_flag = True
+                # 不给旧角速度重新盖时间戳；接管和掉线判断依赖真实的新反馈。
+                angle_flag = last_gyro_time is not None and time.monotonic() - last_gyro_time < 0.1
+                last_gyro_time = None
             else:
                 print('0x53 Check failure')
         else:
@@ -109,41 +113,25 @@ class IMUDriverNode(Node):
         self.driver_thread.start()
 
     def driver_loop(self, port_name):
-        # 打开串口
-
-        try:
-            wt_imu = serial.Serial(port=port_name, baudrate=self.baud, timeout=0.5)
-            if wt_imu.isOpen():
-                self.get_logger().info("\033[32mSerial port opened successfully...\033[0m")
-            else:
-                wt_imu.open()
-                self.get_logger().info("\033[32mSerial port opened successfully...\033[0m")
-        except Exception as e:
-            print(e)
-            self.get_logger().info("\033[31mSerial port opening failure\033[0m")
-            return
-
-        # 循环读取IMU数据
+        global key, buff, last_gyro_time, acceleration
+        last_warning = -math.inf
         while rclpy.ok() and not self.stop_event.is_set():
-            # 读取加速度计数据
-
             try:
-                buff_count = wt_imu.inWaiting()
-            except Exception as e:
-                print("exception:" + str(e))
-                print("imu disconnect")
-                break
-            else:
-                if buff_count > 0:
-                    buff_data = wt_imu.read(buff_count)
-                    for i in range(0, buff_count):
-                        tag = handle_serial_data(buff_data[i])
-                        if tag:
-                            self.imu_data()
-                else:
-                    self.stop_event.wait(.001)
-
-        wt_imu.close()
+                with serial.Serial(port=port_name, baudrate=self.baud, timeout=0.1) as stream:
+                    stream.reset_input_buffer()
+                    key, buff, last_gyro_time = 0, {}, None
+                    acceleration = [0, 0, 0]
+                    self.get_logger().info(f"IMU 已连接 {port_name}")
+                    while rclpy.ok() and not self.stop_event.is_set():
+                        for byte in stream.read(stream.in_waiting or 1):
+                            if handle_serial_data(byte):
+                                self.imu_data()
+            except (OSError, serial.SerialException) as exc:
+                now = time.monotonic()
+                if now - last_warning >= 5:
+                    self.get_logger().warning(f"等待 IMU 串口 {port_name}：{exc}")
+                    last_warning = now
+                self.stop_event.wait(1.0)
 
     def imu_data(self):
         # acceleration / angularVelocity 已在 handle_serial_data 中换算为 m/s² 和 rad/s,
@@ -179,14 +167,14 @@ def main():
     # 运行ROS 2节点
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
-
-    # 停止ROS 2节点
-    node.stop_event.set()
-    node.driver_thread.join()
-    node.destroy_node()
-    rclpy.shutdown()
+    finally:
+        node.stop_event.set()
+        node.driver_thread.join()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

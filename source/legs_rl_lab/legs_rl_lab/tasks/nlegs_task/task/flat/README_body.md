@@ -1,61 +1,49 @@
 # nlegs_body_flat
 
-W1196 平地行走与零速踏步任务。24 项共同奖励的权重取自 `nlegs_flat/2026-08-26_13-57-34/params/env.yaml`；其余奖励按用户选择保留当前 rough。scene、observations、actions、commands、rewards、terminations、events、curriculum、gait 和 PPO 配置均在 `body_env_cfg.py` 内直接定义，不继承旧 flat、rough 或 static 任务配置；只复用机器人资产与基础奖励函数。任务名仍为 `nlegs_body_flat`。
+W1196 平地行走与零速受扰恢复。当前版本以 `2026-11-13_19-21-14_w1196/model_126800.pt` 为续训基准，保留该模型的行走奖励、观测和 PPO 配置。
 
-## 零速踏步
+| 项目 | 设置 |
+|---|---|
+| 地形 | 100% 平地，保留高度扫描 |
+| 观测 | actor 705；critic 3735，均15帧历史 |
+| 控制 | 5 ms物理步长，50 Hz策略；默认角 + 0.25×action，action限制±5 |
+| 步态 | 周期0.6 s，支撑比例0.55 |
+| 命令 | 每10 s重采样，30%指定零命令；vx [-0.3,0.5]、vy ±0.3、yaw ±1 |
+| 初始化 | 默认关节角、零关节速度与零机身速度，其余原随机化保留 |
 
-- actor/critic 的相位均明确设置 `gate_by_cmd=False`，`[sin, cos]` 始终随时间变化，零速也不归零。
-- 步态接触和抬脚奖励明确设置 `moving_only=False`，零速也启用。
-- 删除 `standing_joint_pos`、`standing_joint_vel`、`standing_feet_contact` 三项站立专用奖励。
-- 删除 1.2 秒停步过渡和环境初始化时批量改写奖励/观测参数的逻辑。每项参数直接写在对应定义里。
-- 使用与 rough 相同的 `UniformLevelVelocityCommandCfg`，不再进行低速度命令清零或静止模式切换。命令每 `10 s` 重采样，`10%` 的零命令样本用于学习原地踏步；其余样本仍学习前后、横移和转向。
-- `0.1` 仍是无转向偏航惩罚和脚间距奖励的命令门槛；这些门槛不会关闭相位或让机器人静止。
-- 前后对齐奖励是 `feet_x_distance`：仅 `abs(cmd_vx) < 0.1` 且两只脚当前都接触地面时，按权重 `-2` 惩罚机体系前后位置差 `abs(x_R-x_L)`。接触由当前接触时间判断，单脚支撑/腾空时为零，不使用相位代替接触。位置沿用完整机体系（含身体倾斜），不是世界系坐标。横向宽度奖励 `feet_y_distance` 保持原规则与 W1196 宽度目标。
+## 零速与恢复
 
-零速要求平均平移和偏航速度接近零，同时保持踏步；它不要求关节完全不动，也不保证未经训练的策略已能踏稳。
+命令三维范数 `sqrt(vx²+vy²+wz²) ≤ 0.1` 时，训练相位观测仍立即归零，gait、抬脚、base_height、ankle_action、ankle_torque关闭。受扰时不伪造速度命令、不打开步态时钟、不冻结关节。网络始终根据IMU和关节历史输出动作。
 
-## 保留的配置
+训练使用全身当前质量加权的质心水平速度、身体倾角和XY角速度计算稳定程度 `s∈[0,1]`，三项中最不稳定者决定s。平稳阈值分别为0.05 m/s、3°、0.15 rad/s；到0.30 m/s、12°、1 rad/s时对应s降为0，中间用平滑三次曲线过渡。这些是待验证的首版训练参数，不是实机抗推能力界限。
 
-共同奖励按指定旧 flat 的权重逐项核对，保留 W1196 几何、执行器与零速踏步语义：
+- 默认站姿奖励为 `2*s/(1+mean(abs(q-q_default))/0.1)`；站稳时保持原公式，失衡时减弱姿态形状偏好。
+- 零速时前后脚对齐、过宽脚距代价乘 `0.1+0.9*s`；过窄和交叉站距保留代价。运动时脚距公式不变。
+- 新增零速平衡奖励：`1/(1+(v_com/0.3)^2+(tilt/0.2)^2+(omega_xy/1.0)^2)`。不按步数奖励，不指定必须抬哪只脚；失败当步不发站姿和平衡奖励。
+- 速度跟踪、身体直立、存活、关节限制、支撑足防滑等保留；运动时倾斜倍率仍1、静止20，转向跟踪倍率仍1，没有参考动作约束。
 
-- 纯平面，无高度扫描；actor `705D`、critic `930D`，15 帧历史。
-- W1196 资产和当前 rough 的执行器：1～5 号关节 Kp/Kd `300/5`，踝 roll `50/1`，延迟均为 `1–5` 个物理步。
-- 物理步长 `0.005 s`、策略步长 `0.02 s`，动作裁剪 `±5`、缩放 `0.25`。
-- 步态周期 `0.6 s`、支撑比例 `0.55`、左右相位差 `0.5`；抬脚奖励目标 `0.06 m`。
-- 平地稳定性权重：竖直速度 `-2`、roll/pitch 角速度 `-0.05`、机身倾斜 `-4`、高度 `-5`、足部水平 `-1`。共有的 24 项权重均与指定旧 flat 一致。
-- 用户选择保留 rough 的额外项：身体无转向偏航 `-1`、承重足防扭 `-0.1`、髋 yaw 单独回中 `-0.1`；2/6 号关节回中 `-0.5`。不加入旧 flat 的 `lateral_move=-5`，髋 yaw 不重复计罚。
-- 仅参考旧策略权重，不复制旧机器人目标：base 高度 `0.51722 m`、脚宽 `0.251803 m`、抬脚 `0.06 m`、接触力阈值 `300 N` 继续使用当前 W1196 rough 的数值。
-- 与当前 rough 相同的摩擦、质量、初态、关节零偏和推扰事件，以及 PPO、镜像增强、动作模型和终止条件。
-- 命令范围：vx `[-0.3, 0.5]`、vy `[-0.3, 0.3] m/s`、yaw `[-1, 1] rad/s`。
+最终奖励为 `max(sum(普通奖励),0)+standing_pose+standing_balance+termination`，Isaac统一乘step_dt。两项恢复相关正奖励单独加入，防止被普通奖励截断完全抹掉。`Recovery/*`曲线记录零速/失衡样本比例、普通奖励截断比例及两项正奖励。
 
-## 训练与回放
+这些平衡信息仅用于训练奖励和推扰调度，未增加actor/critic输入，也不要求实机计算稳定程度。默认关节角仍来自USD，两腿pitch为−0.1、+0.2、−0.1 rad。
 
-在仓库根目录、已配置的 Isaac Lab 环境中从头训练：
+## 推拉训练
 
-```bash
-python scripts/rsl_rl/train.py --task nlegs_body_flat --headless --num_envs 4096
-```
+原每3–5 s的XY速度扰动保留。新增躯干短时外力按空闲零速时间累计1–2 s，期间短暂晃动不会暂停倒计时；到期且当前稳定程度s≥0.95时即可触发，不要求连续多帧静稳。连续零命令驻留至少0.1 s，避免从运动刚切回便立即受推。正在施力或评估恢复时不叠加下一次推力，恢复判定结束后重新计时，因此实际两次推力之间还包括施力和恢复时间。随机水平方向、0.12–0.40 s持续时间，作用点等效为躯干COM上方0.05–0.20 m（力与力矩成对施加）。
 
-阿里云当前同步目录为 `/mnt/workspace/legs_rl_lab_20261022`。该服务器的 Python 默认可编辑包指向另一份工程，启动这份任务时显式设置项目路径（仅影响当前终端）：
+外力按实际总质量与冲量归一化：初始等效速度增量0.04–0.10 m/s，最高等级0.12–0.35 m/s，加速度上限3 m/s²。它是施力强度标记，不等于有脚接触时机器人实际速度变化。5级课程在外力撤去后2 s内连续稳定0.5 s时升级，失败降级；命令变化或超时重置取消该次，不计成功。外力在结束、离开零速、重置时清除。等级只在本次环境生命周期保留，重新启动训练从弱扰动开始。
+
+`PushRecovery/*`记录等级、开始/成功/失败/取消次数、施力时长与冲量。该成功指标不检查实际补步，不能替代视频和接触数据验收。无扰动站立、小推原地恢复、大推离地换支撑、恢复后停步及原行走能力需分别评估。
+
+## 阿里云续训
 
 ```bash
-cd /mnt/workspace/legs_rl_lab_20261022
-source /root/miniconda3/etc/profile.d/conda.sh
-conda activate unitree_lab
-source /mnt/workspace/isaacsim/setup_conda_env.sh
-export PYTHONPATH="$PWD/source/legs_rl_lab:${PYTHONPATH}"
-OMNI_KIT_ALLOW_ROOT=1 python scripts/rsl_rl/train.py --task nlegs_body_flat --headless --num_envs 4096
+bash /mnt/workspace/legs_rl_lab_20261022/outputs/push_recovery_sampling_20261116/resume_command.sh
 ```
 
-每次创建独立的日期目录，旧静止版日志和权重保留。不要把旧模型的相位门控直接改为 false 当成已训练的踏步版本；这会改变它的输入语义。训练后须分别检验原地踏步、行走、转向与抗扰动效果。
+命令从126800完整恢复actor、critic、Adam、迭代及保存的自适应学习率，追加最多10000次PPO迭代。新日志使用 `_w1196_push_recovery_s30` 后缀。代码同步不代表已经启动训练。
 
-导出及回放使用对应训练目录保存的配置：
+## 文件与回放
 
-```bash
-python scripts/rsl_rl/play.py --task nlegs_body_flat --load_run '<训练目录名_w1196>' --num_envs 32 --real-time
-python source/legs_rl_lab/legs_rl_lab/tasks/nlegs_task/task/flat/sim2sim_body.py --run '<训练目录名_w1196>'
-```
+配置在 `body_env_cfg.py`，奖励在 `mdp/rewards.py`，外力生命周期在 `mdp/events.py`，`body_env.py`接入控制步与重置。机器人和执行器继续引用共享资产。
 
-MuJoCo 和实机运行代码读取该 run 的 `params/deploy.yaml`；新踏步版本会导出 `gate_by_cmd: false`，旧静止版导出保持原来的语义。
-
-实现检查入口：`python tests/check_flat_body.py --headless --device cpu`。检查配置独立性、零速周期相位、零速踏步/抬脚奖励、短程运行、一次 PPO 更新及导出。它证明实现可运行，不代表正式训练的步态质量。
+MuJoCo使用 `sim2sim_body.py` 顶部RUN或 `--run`读取模型自己的部署参数。现有推理侧0.5 s停步相位渐弱保持原设置；它不是本次恢复训练新增的相位逻辑，后续验收应明确使用的推理参数。

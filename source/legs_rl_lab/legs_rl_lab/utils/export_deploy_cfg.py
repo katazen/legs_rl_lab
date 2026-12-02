@@ -105,6 +105,11 @@ def export_deploy_cfg(env: ManagerBasedRLEnv, log_dir, policy_action_clip=None):
     gait_cfg = getattr(env.cfg, "gait", None)
     if gait_cfg is not None and getattr(gait_cfg, "period", None) is not None:
         cfg["gait_period"] = gait_cfg.period
+        cfg["gait"] = {
+            name: getattr(gait_cfg, name)
+            for name in ("mode", "period", "stance_ratio", "feet_offset", "double_support_threshold")
+            if getattr(gait_cfg, name, None) is not None
+        }
     elif getattr(env, "period", None) is not None:
         cfg["gait_period"] = env.period
 

@@ -150,7 +150,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # save resume path before creating a new log_dir
     if agent_cfg.resume or agent_cfg.algorithm.class_name == "Distillation":
-        resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
+        checkpoint_path = os.path.expanduser(agent_cfg.load_checkpoint)
+        if os.path.isabs(checkpoint_path):
+            if not os.path.isfile(checkpoint_path):
+                raise FileNotFoundError(f"Checkpoint file does not exist: {checkpoint_path}")
+            resume_path = checkpoint_path
+        else:
+            resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
 
     # wrap for video recording
     if args_cli.video:
@@ -174,8 +180,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # load the checkpoint
     if agent_cfg.resume or agent_cfg.algorithm.class_name == "Distillation":
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-        # load previously trained model
-        runner.load(resume_path)
+        ckpt_meta = torch.load(resume_path, map_location="cpu", weights_only=False)
+        if ckpt_meta.get("optimizer_state_dict") is None:
+            print("[INFO]: Warm-start checkpoint (no optimizer state); loading actor/critic weights with fresh optimizer.")
+            runner.load(
+                resume_path,
+                load_cfg={"actor": True, "critic": True, "optimizer": False, "iteration": False},
+            )
+        else:
+            # load previously trained model
+            runner.load(resume_path)
+            if agent_cfg.algorithm.class_name == "PPO":
+                # PPO restores Adam's learning rate, but not its separate adaptive-rate scalar.
+                runner.alg.learning_rate = runner.alg.optimizer.param_groups[0]["lr"]
 
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)

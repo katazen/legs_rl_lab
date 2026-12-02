@@ -4,6 +4,16 @@
 #
 # 用法: ./stop_real.sh
 
+# 迁移时可能仍有安装服务前启动的终端节点，因此服务停止后也检查旧节点。
+if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/nlegs-real.service" ]]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  systemctl --user stop nlegs-real.service || exit 1
+  if ! pgrep -u "$(id -u)" -f '(^|/)(game_controller_node|rl_real_common|arm_control_node|wit_ros2_imu|start_motor_gate.sh)([[:space:]]|$)' >/dev/null; then
+    echo "开机控制服务已停止。"
+    exit 0
+  fi
+fi
+
 kill_pat() {  # $1=名称 $2=匹配模式; 先 SIGINT 优雅退出
   local pids
   pids=$(pgrep -u "$(id -u)" -f "$2")
@@ -25,7 +35,8 @@ kill_pat "RL 策略 common" "rl_real_py rl_real_common"
 sleep 1
 
 echo "=== 2. 停 armcontrol (电机驱动) ==="
-kill_pat "armcontrol" "armcontrol arm_control_node"
+MOTOR_PATTERN='armcontrol arm_control_node|(^|/)(arm_control_node|start_motor_gate\.sh)([[:space:]]|$)'
+kill_pat "armcontrol" "$MOTOR_PATTERN"
 sleep 1
 
 echo "=== 3. 停 IMU ==="
@@ -34,7 +45,7 @@ sleep 1
 
 # 兜底: 仍存活的强杀
 echo "=== 4. 兜底强杀残留 ==="
-for pat in "$GAMEPAD_PATTERN" "rl_real_py rl_real_common" "armcontrol arm_control_node" "wit_ros2_imu"; do
+for pat in "$GAMEPAD_PATTERN" "rl_real_py rl_real_common" "$MOTOR_PATTERN" "wit_ros2_imu"; do
   pkill -9 -u "$(id -u)" -f "$pat" 2>/dev/null && echo "  强杀: $pat"
 done
 

@@ -1,6 +1,7 @@
 #include "armcontrol/motor_protocol.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <fcntl.h>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -75,44 +77,203 @@ public:
       RCLCPP_INFO(get_logger(), "Motor configuration PASS; no ports, publishers or motor enable");
       return;
     }
+    policy_gate_ = declare_parameter<bool>("policy_gate", false);
 #ifdef USE_CAN_COMMUNICATION
     left_arm_mc_ = std::make_unique<robot_motor::MotorControl>(declare_parameter<std::string>("left_arm_can_name", "can2"));
     right_arm_mc_ = std::make_unique<robot_motor::MotorControl>(declare_parameter<std::string>("right_arm_can_name", "can1"));
-#else
-    left_arm_mc_ = std::make_unique<robot_motor::MotorControl>(std::make_shared<SerialPort>(
-      declare_parameter<std::string>("left_arm_device", "/dev/ttyCANL"), B921600, 0));
-    right_arm_mc_ = std::make_unique<robot_motor::MotorControl>(std::make_shared<SerialPort>(
-      declare_parameter<std::string>("right_arm_device", "/dev/ttyCANR"), B921600, 0));
-#endif
     for (int i = 0; i < 6; ++i) {
       left_arm_mc_->addMotor(&left_arm_motors_[i]);
       right_arm_mc_->addMotor(&right_arm_motors_[i]);
     }
-#ifdef USE_CAN_COMMUNICATION
     if (!left_arm_mc_->init() || !right_arm_mc_->init()) throw std::runtime_error("CAN initialization failed");
+#else
+    left_device_ = declare_parameter<std::string>("left_arm_device", "/dev/ttyCANL");
+    right_device_ = declare_parameter<std::string>("right_arm_device", "/dev/ttyCANR");
+    if (!policy_gate_) open_serial();
 #endif
     motors_err_pub_ = create_publisher<std_msgs::msg::String>("/motor_warn", 10);
     motor_health_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("/sysid_motor_health", 1);
     joint_state_pub_ = create_publisher<sensor_msgs::msg::JointState>("/joint_states", 10);
     left_joint_state_pub_ = create_publisher<sensor_msgs::msg::JointState>("/left_joint_states", 10);
     left_joint_max_state_pub_ = create_publisher<sensor_msgs::msg::JointState>("/left_joint_max_states", 10);
+    if (policy_gate_) {
+      marker_ = declare_parameter<std::string>("boot_rearm_marker", "");
+      gate_pub_ = create_publisher<std_msgs::msg::String>("/motor_gate", 1);
+      rearm_sub_ = create_subscription<std_msgs::msg::String>("/motor_rearm", 1,
+        [this](const std_msgs::msg::String &msg) {
+          std::lock_guard<std::mutex> lock(writeLocker_);
+          if (gate_ == Gate::Fault && token_ == msg.data && stable() && unavailable().empty()) {
+            try { begin_enable(true); }
+            catch (const std::exception &e) { fault(e.what()); }
+          }
+        });
+      imu_sub_ = create_subscription<sensor_msgs::msg::Imu>("/imu", rclcpp::SensorDataQoS().keep_last(1),
+        [this](const sensor_msgs::msg::Imu &msg) {
+          const auto &q = msg.orientation;
+          const auto &w = msg.angular_velocity;
+          const double norm = std::sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+          const double source_age = (this->now() - rclcpp::Time(msg.header.stamp)).seconds();
+          const bool valid = std::isfinite(norm) && std::abs(norm - 1.0) <= 0.1 &&
+            std::isfinite(w.x) && std::isfinite(w.y) && std::isfinite(w.z) &&
+            source_age >= -0.02 && source_age <= kMaxAge;
+          std::lock_guard<std::mutex> lock(writeLocker_);
+          imu_at_ = valid ? Clock::now() : Instant{};
+        });
+      bool rearm = declare_parameter<bool>("require_rearm_on_start", false);
+      if (!marker_.empty() && (access(marker_.c_str(), F_OK) == 0 || errno != ENOENT)) rearm = true;
+      set_gate(rearm ? Gate::Fault : Gate::Waiting, rearm ? "await fresh operator rearm" : "query only");
+    }
     dog_joint_pos_sub_ = create_subscription<std_msgs::msg::Float64MultiArray>("dog_joint_pos", rclcpp::QoS(1),
-      std::bind(&ArmControlNode::joint_pos_dual_leg_callback, this, std::placeholders::_1));
+      std::bind(&ArmControlNode::joint_pos_dual_leg_callback, this, std::placeholders::_1, std::placeholders::_2));
     last_left_err_.fill(-1);
     last_right_err_.fill(-1);
-    for (int i = 0; i < 6; ++i) {
-      left_arm_mc_->enable(left_arm_motors_[i]);
-      right_arm_mc_->enable(right_arm_motors_[i]);
+    if (!policy_gate_) {
+      for (int i = 0; i < 6; ++i) {
+        left_arm_mc_->enable(left_arm_motors_[i]);
+        right_arm_mc_->enable(right_arm_motors_[i]);
+      }
+      usleep(100000);
     }
-    usleep(100000);
     loop_thread_ = std::thread(&ArmControlNode::loop, this);
-    RCLCPP_INFO(get_logger(), "Self-developed dual-leg motors enabled; ready");
   }
   ~ArmControlNode() override {
     stop_ = true;
     if (loop_thread_.joinable()) loop_thread_.join();
+    if (policy_gate_ && gate_ == Gate::Ready) hold_available_motors();
   }
 private:
+  using Clock = std::chrono::steady_clock;
+  using Instant = Clock::time_point;
+  enum class Gate { Waiting, Enabling, Ready, Fault };
+  static constexpr double kMaxAge = 0.10;
+  static double elapsed(Instant since) {
+    return std::chrono::duration<double>(Clock::now() - since).count();
+  }
+  robot_motor::Motor &motor(int i) {
+    return i < 6 ? left_arm_motors_[i] : right_arm_motors_[i - 6];
+  }
+  robot_motor::MotorControl &bus(int i) {
+    return i < 6 ? *left_arm_mc_ : *right_arm_mc_;
+  }
+#ifndef USE_CAN_COMMUNICATION
+  void open_serial() {
+    auto left = std::make_unique<robot_motor::MotorControl>(std::make_shared<SerialPort>(left_device_, B921600, 0));
+    auto right = std::make_unique<robot_motor::MotorControl>(std::make_shared<SerialPort>(right_device_, B921600, 0));
+    for (int i = 0; i < 6; ++i) {
+      left->addMotor(&left_arm_motors_[i]); right->addMotor(&right_arm_motors_[i]);
+    }
+    left_arm_mc_ = std::move(left);
+    right_arm_mc_ = std::move(right);
+  }
+#endif
+  const char *gate_name() const {
+    switch (gate_) {
+      case Gate::Waiting: return "WAITING";
+      case Gate::Enabling: return "ENABLING";
+      case Gate::Ready: return "READY";
+      case Gate::Fault: return "FAULT";
+    }
+    return "FAULT";
+  }
+  void publish_gate() {
+    std_msgs::msg::String message;
+    message.data = std::string(gate_name()) + ":" + token_;
+    gate_pub_->publish(message);
+    published_at_ = Clock::now();
+  }
+  void set_gate(Gate next, const std::string &reason) {
+    gate_ = next;
+    state_at_ = Clock::now();
+    token_ = std::to_string(getpid()) + "-" + std::to_string(state_at_.time_since_epoch().count());
+    stable_since_ = {};
+    last_target_at_ = {};
+    RCLCPP_INFO(get_logger(), "[motor gate] %s: %s", gate_name(), reason.c_str());
+    publish_gate();
+  }
+  std::string unavailable(bool require_enabled = false) {
+    std::string missing;
+    if (!left_arm_mc_ || !right_arm_mc_) missing += " USB-CAN";
+    for (int i = 0; i < 12; ++i) {
+      auto h = motor(i).feedback_health();
+      // A later healthy frame in the same serial read must not hide a safety event.
+      const int event = motor(i).take_feedback_fault();
+      if (event != 0 || h[0] > kMaxAge || (h[1] != 1 && (require_enabled || h[1] != 0))) {
+        missing += (i < 6 ? " L" : " R") + std::to_string(i % 6 + 1);
+        if (event != 0) {
+          stable_since_ = {};
+          missing += event < 0 ? "(disabled)" : "(code " + std::to_string(event) + ")";
+        }
+      }
+    }
+    if (imu_at_ == Instant{} || elapsed(imu_at_) > kMaxAge) missing += " IMU";
+    if (dog_joint_pos_sub_->get_publisher_count() != 1) missing += " policy-publisher";
+    return missing;
+  }
+  bool stable() const {
+    return stable_since_ != Instant{} && elapsed(stable_since_) >= 0.5;
+  }
+  // A latched fault can only be acknowledged after this generation's feedback stabilizes.
+  void begin_enable(bool operator_rearm) {
+    if (!marker_.empty()) {
+      const int fd = open(marker_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      if (fd != -1) close(fd);
+      else if (!(operator_rearm && errno == EEXIST)) {
+        set_gate(Gate::Fault, "automatic arming already consumed or boot marker unavailable");
+        return;
+      }
+    }
+    set_gate(Gate::Enabling, "checking enabled feedback of all twelve motors");
+    for (int i = 0; i < 12; ++i) {
+      if (motor(i).GetErrCode() == 0) bus(i).request_enable(motor(i));
+    }
+  }
+  void hold_measured(int i, double position) {
+    bus(i).control_mit(motor(i), config_kps_[i], config_kds_[i], position, 0, 0);
+  }
+  // Replace the previous walking setpoint only on joints that can still be observed.
+  // An unreachable joint is governed by its firmware watchdog.
+  void hold_available_motors() {
+    for (int i = 0; i < 12; ++i) {
+      const auto h = motor(i).feedback_health();
+      if (h[0] <= kMaxAge && h[1] == 1) {
+        try { hold_measured(i, motor(i).Get_Position()); }
+        catch (const std::exception &e) { RCLCPP_ERROR(get_logger(), "Fault hold: %s", e.what()); }
+      }
+    }
+  }
+  void fault(const std::string &reason) {
+    const bool had_target = gate_ == Gate::Ready;
+    set_gate(Gate::Fault, reason);
+    if (had_target) hold_available_motors();
+  }
+  void update_gate() {
+    const auto missing = unavailable(gate_ == Gate::Ready);
+    if (gate_ == Gate::Waiting || gate_ == Gate::Fault) {
+      if (!missing.empty()) {
+        stable_since_ = {};
+        RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000, "[%s] waiting for:%s", gate_name(), missing.c_str());
+      } else if (stable_since_ == Instant{}) stable_since_ = Clock::now();
+      else if (gate_ == Gate::Waiting && stable()) begin_enable(false);
+    } else if (!missing.empty()) {
+      fault("feedback lost/fault:" + missing);
+    } else if (gate_ == Gate::Enabling) {
+      if (elapsed(state_at_) > 2.0) {
+        fault("enable acknowledgement timed out");
+      } else if (elapsed(state_at_) > kMaxAge && unavailable(true).empty()) {
+        // Every feedback sample postdates the enable request.
+        for (int i = 0; i < 12; ++i) initial_hold_[i] = motor(i).Get_Position();
+        for (int i = 0; i < 12; ++i) hold_measured(i, initial_hold_[i]);
+        set_gate(Gate::Ready, "holding freshly measured pose");
+        last_hold_at_ = Clock::now();
+      }
+    } else if (last_target_at_ != Instant{} && elapsed(last_target_at_) > 0.20) {
+      fault("policy target heartbeat expired");
+    } else if (last_target_at_ == Instant{} && elapsed(last_hold_at_) >= 0.02) {
+      for (int i = 0; i < 12; ++i) hold_measured(i, initial_hold_[i]);
+      last_hold_at_ = Clock::now();
+    }
+    if (elapsed(published_at_) >= 0.05) publish_gate();
+  }
   void loop() {
     // Match the shared hardware order in motors.yaml.
     std::vector<std::string> names;
@@ -122,9 +283,48 @@ private:
       std::unique_lock<std::mutex> lock(writeLocker_);
       const auto refresh_start = std::chrono::steady_clock::now();
       const double loop_lock_wait_us = std::chrono::duration<double, std::micro>(refresh_start - wait_start).count();
-      for (int i = 0; i < 6; ++i) {
-        right_arm_mc_->refresh_motor_status(right_arm_motors_[i]);
-        left_arm_mc_->refresh_motor_status(left_arm_motors_[i]);
+#ifndef USE_CAN_COMMUNICATION
+      if (policy_gate_ && !left_arm_mc_) {
+        if (elapsed(last_reopen_) >= 1.0) {
+          last_reopen_ = Clock::now();
+          try { open_serial(); }
+          catch (const std::exception &e) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "Waiting for USB-CAN: %s", e.what());
+          }
+        }
+        if (!left_arm_mc_) {
+          if (elapsed(published_at_) >= 0.05) publish_gate();
+          lock.unlock();
+          usleep(50000);
+          continue;
+        }
+      }
+#endif
+      try {
+        if (policy_gate_ && previous_poll_ != Instant{} && elapsed(previous_poll_) > kMaxAge) {
+          stable_since_ = {};
+          if (gate_ == Gate::Ready || gate_ == Gate::Enabling) fault("feedback poll timeout");
+        }
+        previous_poll_ = Clock::now();
+        for (int i = 0; i < 6; ++i) {
+          right_arm_mc_->refresh_motor_status(right_arm_motors_[i]);
+          left_arm_mc_->refresh_motor_status(left_arm_motors_[i]);
+        }
+        if (policy_gate_) update_gate();
+      } catch (const std::exception &e) {
+        if (policy_gate_ && (gate_ == Gate::Ready || gate_ == Gate::Enabling)) fault(e.what());
+        stable_since_ = {};
+        if (policy_gate_ && elapsed(published_at_) >= 0.05) publish_gate();
+        RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 3000, "Motor transport: %s", e.what());
+#ifndef USE_CAN_COMMUNICATION
+        if (policy_gate_) {
+          left_arm_mc_.reset();
+          right_arm_mc_.reset();
+        }
+#endif
+        lock.unlock();
+        usleep(50000);
+        continue;
       }
       const double refresh_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - refresh_start).count();
       publish_dual_leg_joint_states(names);
@@ -168,7 +368,8 @@ private:
       usleep(4700);  // Preserve the existing feedback polling interval.
     }
   }
-  void joint_pos_dual_leg_callback(const std_msgs::msg::Float64MultiArray::SharedPtr msg)
+  void joint_pos_dual_leg_callback(const std_msgs::msg::Float64MultiArray::SharedPtr msg,
+                                   const rclcpp::MessageInfo &info)
   {
     using steady_clock = std::chrono::steady_clock;
     const auto cb_enter = steady_clock::now();  // 诊断：回调进入时刻（用于计算到达间隔/频率）
@@ -201,8 +402,31 @@ private:
       std::unique_lock<std::mutex> lock(writeLocker_);
       const auto lock_acquired = steady_clock::now();
       lock_wait_us = std::chrono::duration<double, std::micro>(lock_acquired - wait_lock_start).count();
-
-
+      if (policy_gate_) {
+        if (gate_ != Gate::Ready || msg->layout.dim.size() != 1 ||
+            msg->layout.dim.front().label != token_) return;
+        const auto &metadata = info.get_rmw_message_info();
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (metadata.source_timestamp != 0 &&
+            (now_ns - metadata.source_timestamp > 200000000 || now_ns - metadata.source_timestamp < -20000000))
+          return;
+        if (!unavailable(true).empty()) { fault("feedback invalid before target"); return; }
+        if (last_target_at_ == Instant{}) {
+          for (int i = 0; i < 12; ++i) {
+            if (std::abs(msg->data[i] - motor(i).Get_Position()) > 0.05) {
+              fault("first target does not match measured pose");
+              return;
+            }
+          }
+          target_writer_ = metadata.publisher_gid;
+        } else if (elapsed(last_target_at_) > 0.20 ||
+                   std::memcmp(target_writer_.data, metadata.publisher_gid.data, RMW_GID_STORAGE_SIZE) != 0) {
+          fault("policy restarted or target heartbeat expired");
+          return;
+        }
+        last_target_at_ = Clock::now();
+      }
       for (int i = 0; i < 6; ++i) {
         const double dq_l = std::clamp(vel_cmd[i],     -config_max_vel_, config_max_vel_);
         const double dq_r = std::clamp(vel_cmd[i + 6], -config_max_vel_, config_max_vel_);
@@ -219,6 +443,10 @@ private:
         right_send_us += std::chrono::duration<double, std::micro>(t2 - t1).count();
       }
     } catch (const std::exception &e) {
+      if (policy_gate_) {
+        std::lock_guard<std::mutex> lock(writeLocker_);
+        if (gate_ != Gate::Fault) fault(e.what());
+      }
       RCLCPP_WARN(this->get_logger(),
                   "joint_pos_dual_leg: control_mit exception: %s", e.what());
       return;
@@ -261,13 +489,16 @@ private:
   void publish_dual_leg_joint_states(const std::vector<std::string> & joint_names)
   {
     std_msgs::msg::Float64MultiArray health;
+    bool fresh = true;
     for (auto *motors : {left_arm_motors_.get(), right_arm_motors_.get()}) {
       for (int i = 0; i < 6; ++i) {
         const auto h = motors[i].feedback_health();
+        fresh = fresh && h[0] <= kMaxAge;
         health.data.insert(health.data.end(), h.begin(), h.end());
       }
     }
     motor_health_pub_->publish(health);
+    if (policy_gate_ && !fresh) return;
     auto joint_state_msg = sensor_msgs::msg::JointState();
     auto joint_max_state_msg = sensor_msgs::msg::JointState();
     joint_state_msg.header.frame_id = "dual_leg";
@@ -421,6 +652,16 @@ private:
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr motor_health_pub_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_state_pub_, left_joint_state_pub_, left_joint_max_state_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr motors_err_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr gate_pub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr rearm_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
+  bool policy_gate_ = false;
+  Gate gate_ = Gate::Waiting;
+  std::string marker_, token_, left_device_, right_device_;
+  Instant imu_at_{}, state_at_{}, published_at_{}, stable_since_{}, last_target_at_{}, last_hold_at_{},
+          previous_poll_{}, last_reopen_{};
+  std::array<double, 12> initial_hold_{};
+  rmw_gid_t target_writer_{};
   // Motors outlive transport callbacks: controllers are destroyed first.
   std::unique_ptr<robot_motor::Motor[]> left_arm_motors_, right_arm_motors_;
   std::unique_ptr<robot_motor::MotorControl> left_arm_mc_, right_arm_mc_;

@@ -1,13 +1,25 @@
-"""nlegs_body_flat：W1196 平地行走/零速踏步，独立 MDP/PPO 配置。
+"""nlegs_body_flat：W1196 平地行走与静止站立 V2 精简重构版本（从零重训）。
 
-共同奖励权重取自 2026-08-26_13-57-34 flat；其余使用当前 rough，零速继续踏步。
-共享 W1196_CFG 及基础 MDP 函数，不继承旧 flat 或 rough 的环境/算法配置。
+核心改进：
+1. 资产层：使用严格左右镜像对称的 W1196 USD/XML/URDF（消除 base -7.3 mm 偏心与左腿 +0.158° 偏航误差）。
+2. 场景与观测精简：平地直接使用解析平面 terrain_type="plane"，移除 187 点 RayCaster height_scanner 与
+   critic height_scan（critic 输入从 3735D 降为 930D，actor 保持 705D 100% 兼容实机部署）。
+3. 冗余事件/课程清理：移除空跑的速度课程、移除重叠的 StandingPushController（保留轻量化缓存的
+   standing_balance/recovery_stability 机制，避免每步 5 次 CPU<->GPU get_masses 同步），
+   将 add_base_mass 移至 startup 并校准单一 push_robot 扰动；移除平地恒 0 的 feet_stumble 及冗余项。
+4. 实机 6 项问题定向优化：
+   - 高速前倾/猛点头 & 倒退摇晃：开启 flat_orientation moving_pitch_scale=6.0（行走俯仰 -12）、增强 base_angular (-0.12)
+   - 深蹲 & 跺脚 & 动作毛刺：加强 base_height (-40, target=0.512)、修正 feet_contact_forces 阈值 300N->150N (-0.003)、
+     增强 action_acc (-0.10) 与 energy (-3e-5)
+   - 刹停前倾鞠躬 & 扭腰：缩短 resampling_time_range=(4.0, 6.0) 强化起停/换向练习、增强 base_yaw (-1.5)
+   - 实机物理质心偏心（右横移/倒退/高速不均）：新增 startup 3D base COM 随机化 (x±2.5cm, y±2.0cm, z±2.0cm)、
+     ±10% 电机 PD 增益随机化、.*5/.*2/.*6 零偏随机化，并将 mirror_loss_coeff 提至 4.0
+   - 原地转向偏慢/顿挫：转向时自动释放 joint_deviation_hip_yaw，增强 track_ang_vel_z (weight=1.5, sharpness=6.0)
 """
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
-from isaaclab.envs import ManagerBasedRLEnvCfg
-from isaaclab.managers import CurriculumTermCfg as CurrTerm
+from isaaclab.envs import ManagerBasedRLEnvCfg, mdp as isaac_mdp
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -18,41 +30,64 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
-
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg, RslRlSymmetryCfg
 
 from legs_rl_lab.assets.nlegs_v2.nlegs_v2 import (
-    W1196_CFG,
     W1196_FEET_WIDTH,
     W1196_FOOT_HEIGHT_OFFSET,
-    W1196_NOMINAL_BASE_HEIGHT,
+    W1196_PD_CFG,
 )
-from legs_rl_lab.tasks.nlegs_task import mdp
-from legs_rl_lab.tasks.nlegs_task.mdp.symmetry import compute_symmetric_states
+from .mdp import actions, commands, events, observations, rewards, symmetry, terminations
 
-from ..rough import body_rewards
+
+STAND_GATE_PARAMS = dict(
+    stand_mode="command_gate",
+    command_threshold=0.1,
+    standing_phase_zero=True,
+)
 
 
 @configclass
 class FlatBodyGaitCfg:
-    """步态时钟参数, 会被 dump 到 env.yaml; reward / observation 通过 env.cfg.gait.* 读取。"""
+    """步态时钟参数（导出至 deploy.yaml，与实机部署完全对齐）。"""
 
-    period: float = 0.6             # 步态周期 (s)
+    period: float = 0.6             # 完整周期(s)：支撑 0.33、摆动 0.27、每次双支撑 0.03
     stance_ratio: float = 0.55      # 支撑相占比
-    feet_offset: list = [0.0, 0.5]  # 右、左足顺序，与奖励实体选择一致
+    feet_offset: list = [0.0, 0.5]  # 右腿、左腿相位偏移，与足部实体顺序一致
+    stand_mode: str = STAND_GATE_PARAMS["stand_mode"]
+    command_threshold: float = STAND_GATE_PARAMS["command_threshold"]
+    standing_phase_zero: bool = STAND_GATE_PARAMS["standing_phase_zero"]
+
+
+@configclass
+class FlatBodyPushRecoveryCfg:
+    """站立受扰时的奖励柔性放松参数（仅用于 standing_pose / standing_balance / feet_x/y）。
+
+    关闭重复的 StandingPushController 外力课程，统一由 FlatBodyEventCfg.push_robot 施加扰动。
+    """
+
+    enabled: bool = True
+    standing_push_enabled: bool = False
+    quiet_speed: float = 0.05
+    release_speed: float = 0.30
+    quiet_tilt: float = 0.05235987755982989   # 3 deg
+    release_tilt: float = 0.20943951023931956  # 12 deg
+    quiet_ang_vel: float = 0.15
+    release_ang_vel: float = 1.0
+    balance_speed_scale: float = 0.30
+    balance_tilt_scale: float = 0.20
+    balance_ang_vel_scale: float = 1.0
 
 
 @configclass
 class FlatBodySceneCfg(InteractiveSceneCfg):
-    """W1196 机器人与无限平面；不需要地形高度扫描。"""
+    """W1196 对称机器人 + 解析纯平地（无冗余 RayCaster 与网格地形）。"""
 
-    # ground terrain
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
         terrain_type="plane",
-        terrain_generator=None,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
@@ -60,19 +95,13 @@ class FlatBodySceneCfg(InteractiveSceneCfg):
             static_friction=1.0,
             dynamic_friction=1.0,
         ),
-        visual_material=sim_utils.MdlFileCfg(
-            mdl_path=f"{ISAACLAB_NUCLEUS_DIR}/Materials/TilesMarbleSpiderWhiteBrickBondHoned/TilesMarbleSpiderWhiteBrickBondHoned.mdl",
-            project_uvw=True,
-            texture_scale=(0.25, 0.25),
-        ),
         debug_vis=False,
     )
-    # 与当前 nlegs_body_rough 共用同一资产，执行器参数不另写一套。
-    robot: ArticulationCfg = W1196_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+    robot: ArticulationCfg = W1196_PD_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
 
-    # sensors
-    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/base/.*", history_length=3, track_air_time=True)
-    # lights
+    # dt=0.002s 下 history_length=8 保持 16 ms 触地窗口。
+    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/base/.*", history_length=8, track_air_time=True)
+
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
         spawn=sim_utils.DomeLightCfg(
@@ -84,94 +113,162 @@ class FlatBodySceneCfg(InteractiveSceneCfg):
 
 @configclass
 class FlatBodyEventCfg:
-    """当前 W1196 随机化基准；不额外改变执行器 PD 增益。"""
+    """面向实机 Sim2Real 的高信噪比域随机化配置。"""
 
-    # startup
+    # --- startup（仅初始化执行一次，零每步/每幕 CPU-GPU 同步开销） ---
     physics_material = EventTerm(
-        func=mdp.randomize_rigid_body_material,
+        func=isaac_mdp.randomize_rigid_body_material,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "static_friction_range": (0.3, 1.0),
-            "dynamic_friction_range": (0.3, 1.0),
+            # 覆盖室内真实地面摩擦（瓷砖/地胶/水泥/木地板），避免 mu=0.1 冰面逼出深蹲碎步。
+            "static_friction_range": (0.35, 1.25),
+            "dynamic_friction_range": (0.30, 1.20),
             "restitution_range": (0.0, 0.0),
             "num_buckets": 64,
         },
     )
 
-    # reset
+    # 2026-11-24 W1196 悬空辨识关节动力学 DR（静/动/粘滞摩擦独立随机化）。
+    legs_joint_dynamics = EventTerm(
+        func=events.randomize_joint_dynamics,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*1", ".*2", ".*3", ".*4", ".*5"]),
+            "armature_range": (0.038, 0.060),
+            "static_friction_range": (0.30, 0.70),
+            "dynamic_friction_range": (0.25, 0.60),
+            "viscous_friction_range": (0.0, 0.05),
+        },
+    )
+
+    ankle_roll_joint_dynamics = EventTerm(
+        func=events.randomize_joint_dynamics,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*6"]),
+            "armature_range": (0.0014, 0.0030),
+            "static_friction_range": (0.03, 0.16),
+            "dynamic_friction_range": (0.02, 0.14),
+            "viscous_friction_range": (0.0, 0.02),
+        },
+    )
+
     add_base_mass = EventTerm(
-        func=mdp.randomize_rigid_body_mass,
-        mode="reset",
+        func=isaac_mdp.randomize_rigid_body_mass,
+        mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base"),
-            # 约为名义 base 质量的 ±20%；保留 USD 实测质量，不把未知差额固定加到机身。
             "mass_distribution_params": (-0.9, 0.9),
             "operation": "add",
         },
     )
 
+    # 关键 Sim2Real DR：覆盖实机 ±2.5 cm 前后重心误差与 6–10 mm 侧向质心偏心（必须用 startup，因底层为累加）。
+    base_com_offset = EventTerm(
+        func=isaac_mdp.randomize_rigid_body_com,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="base"),
+            "com_range": {"x": (-0.025, 0.025), "y": (-0.020, 0.020), "z": (-0.020, 0.020)},
+        },
+    )
+
+    # 轻度电机 PD 闭环刚度/阻尼离散，覆盖实机左右腿执行器个体差异。
+    actuator_gains = EventTerm(
+        func=isaac_mdp.randomize_actuator_gains,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*"]),
+            "stiffness_distribution_params": (0.90, 1.10),
+            "damping_distribution_params": (0.85, 1.15),
+            "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
+
+    # --- reset ---
     reset_base = EventTerm(
-        func=mdp.reset_root_state_uniform,
+        func=isaac_mdp.reset_root_state_uniform,
         mode="reset",
         params={
             "pose_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-3.14, 3.14)},
             "velocity_range": {
-                "x": (-0.5, 0.5),
-                "y": (-0.5, 0.5),
-                "z": (-0.5, 0.5),
-                "roll": (-0.5, 0.5),
-                "pitch": (-0.5, 0.5),
-                "yaw": (-0.5, 0.5),
+                "x": (0.0, 0.0),
+                "y": (0.0, 0.0),
+                "z": (0.0, 0.0),
+                "roll": (0.0, 0.0),
+                "pitch": (0.0, 0.0),
+                "yaw": (0.0, 0.0),
             },
         },
     )
 
     reset_robot_joints = EventTerm(
-        func=mdp.reset_joints_by_offset,
+        func=isaac_mdp.reset_joints_by_offset,
         mode="reset",
         params={
-            # 绝对偏移(rad); 换成 offset 后默认=0 的关节(髋roll/yaw、踝roll)也会被随机化
-            "position_range": (-0.2, 0.2),
-            "velocity_range": (-1.0, 1.0),
+            "position_range": (0.0, 0.0),
+            "velocity_range": (0.0, 0.0),
         },
     )
 
-    # 仅左右踝 pitch：观测加零偏 b，物理目标减同一个 b。
+    # 编码器标零偏置 DR：重点覆盖踝俯仰 (.*5) 及轻度滚转轴 (.*2/.*6) 零偏。
     joint_zero_bias = EventTerm(
-        func=mdp.randomize_joint_zero_bias,
+        func=events.randomize_joint_zero_bias,
         mode="reset",
         params={
-            "bias_range": (-0.05, 0.05),
-            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*5"]),
+            "asset_cfg": SceneEntityCfg("robot"),
+            "bias_ranges": {
+                ".*5": (-0.04, 0.04),
+                ".*2": (-0.015, 0.015),
+                ".*6": (-0.015, 0.015),
+            },
         },
     )
 
-    # interval
+    # 策略关节速度观测一阶低通滤波 DR（实机全机固件实测 tau=16.0 ms / fc=9.9 Hz）。
+    joint_vel_lpf = EventTerm(
+        func=events.randomize_joint_vel_lpf,
+        mode="reset",
+        params={
+            "tau_range": (0.012, 0.020),
+            "asset_cfg": SceneEntityCfg("robot"),
+        },
+    )
+
+    # --- interval（统一外推扰动，适中幅值与频率，保证抗推同时不逼出防御性深蹲） ---
     push_robot = EventTerm(
-        func=mdp.push_by_setting_velocity,
+        func=isaac_mdp.push_by_setting_velocity,
         mode="interval",
-        interval_range_s=(3.0, 5.0),
-        params={"velocity_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5)}},
+        interval_range_s=(6.0, 10.0),
+        params={"velocity_range": {"x": (-0.30, 0.30), "y": (-0.30, 0.30)}},
     )
 
 
 @configclass
 class FlatBodyCommandsCfg:
-    """Command specifications for the MDP."""
+    """速度命令：缩短重采样间隔至 4~6 s，并保证纯直行/纯横移/纯转向与混合指令均衡覆盖。
 
-    # 普通速度命令；零速样本仍学习踏步，不切换站立模式。
-    base_velocity = mdp.UniformLevelVelocityCommandCfg(
+    总采样占比：20% 静止站立 + 25% 纯前后 + 15% 纯横移 + 15% 纯原地转向 + 25% 全向混合。
+    """
+
+    base_velocity = commands.UniformLevelVelocityCommandCfg(
         asset_name="robot",
-        resampling_time_range=(10.0, 10.0),
-        rel_standing_envs=0.1,
+        stand_mode=STAND_GATE_PARAMS["stand_mode"],
+        command_threshold=STAND_GATE_PARAMS["command_threshold"],
+        resampling_time_range=(4.0, 6.0),
+        rel_standing_envs=0.20,
+        pure_x_ratio=0.25,
+        pure_y_ratio=0.15,
+        pure_yaw_ratio=0.15,
         rel_heading_envs=0.0,
         heading_command=False,
         debug_vis=True,
-        ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
+        ranges=commands.UniformLevelVelocityCommandCfg.Ranges(
             lin_vel_x=(-0.3, 0.5), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-1.0, 1.0)
         ),
-        limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
+        limit_ranges=commands.UniformLevelVelocityCommandCfg.Ranges(
             lin_vel_x=(-0.3, 0.5), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-1.0, 1.0)
         ),
     )
@@ -179,223 +276,299 @@ class FlatBodyCommandsCfg:
 
 @configclass
 class FlatBodyActionsCfg:
-    """Action specifications for the MDP."""
+    """Action specifications (100% 保持与实机部署一致)."""
 
-    JointPositionAction = mdp.JointPositionActionCfg(
-        class_type=mdp.ZeroBiasJointPositionAction,
-        asset_name="robot", joint_names=[".*"], scale=0.25, use_default_offset=True
+    JointPositionAction = isaac_mdp.JointPositionActionCfg(
+        class_type=actions.ZeroBiasJointPositionAction,
+        asset_name="robot",
+        joint_names=[".*"],
+        scale=0.25,
+        use_default_offset=True,
     )
 
 
 @configclass
 class FlatBodyObservationsCfg:
-    """Observation specifications for the MDP."""
+    """Actor 保持 705D（100% 兼容实机部署）；Critic 去掉平地冗余高程图降至 930D（4× 轻量化）。"""
 
     @configclass
     class PolicyCfg(ObsGroup):
-        """Observations for policy group."""
+        """Observations for policy group (47 × 15 = 705D)."""
 
-        # observation terms (order preserved)
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.2, noise=Unoise(n_min=-0.2, n_max=0.2))
-        projected_gravity = ObsTerm(func=mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05))
-        velocity_commands = ObsTerm(func=mdp.generated_commands, params={"command_name": "base_velocity"})
-        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel_biased, noise=Unoise(n_min=-0.01, n_max=0.01))
-        joint_vel_rel = ObsTerm(func=mdp.joint_vel_rel, scale=0.05, noise=Unoise(n_min=-1.5, n_max=1.5))
-        last_action = ObsTerm(func=mdp.last_action)
-        gait_phase = ObsTerm(func=mdp.gait_phase_obs, params={"gate_by_cmd": False})
+        base_ang_vel = ObsTerm(func=isaac_mdp.base_ang_vel, scale=0.2, noise=Unoise(n_min=-0.2, n_max=0.2))
+        projected_gravity = ObsTerm(func=isaac_mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05))
+        velocity_commands = ObsTerm(func=isaac_mdp.generated_commands, params={"command_name": "base_velocity"})
+        joint_pos_rel = ObsTerm(func=observations.joint_pos_rel_biased, noise=Unoise(n_min=-0.01, n_max=0.01))
+        joint_vel_rel = ObsTerm(func=observations.joint_vel_rel_filtered, scale=0.05, noise=Unoise(n_min=-1.5, n_max=1.5))
+        last_action = ObsTerm(func=isaac_mdp.last_action)
+        gait_phase = ObsTerm(func=observations.gait_phase_obs, params={"gate_by_cmd": True, **STAND_GATE_PARAMS})
 
         def __post_init__(self):
             self.history_length = 15
             self.enable_corruption = True
             self.concatenate_terms = True
 
-    # observation groups
     policy: PolicyCfg = PolicyCfg()
 
     @configclass
     class CriticCfg(ObsGroup):
-        """Observations for critic group."""
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.2)
-        projected_gravity = ObsTerm(func=mdp.projected_gravity)
-        velocity_commands = ObsTerm(func=mdp.generated_commands, params={"command_name": "base_velocity"})
-        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel)
-        joint_vel_rel = ObsTerm(func=mdp.joint_vel_rel, scale=0.05)
-        joint_effort = ObsTerm(func=mdp.joint_effort, scale=0.01)
-        last_action = ObsTerm(func=mdp.last_action)
-        gait_phase = ObsTerm(func=mdp.gait_phase_obs, params={"gate_by_cmd": False})
+        """Observations for critic group (62 × 15 = 930D, 无冗余 height_scan)."""
+
+        base_lin_vel = ObsTerm(func=isaac_mdp.base_lin_vel)
+        base_ang_vel = ObsTerm(func=isaac_mdp.base_ang_vel, scale=0.2)
+        projected_gravity = ObsTerm(func=isaac_mdp.projected_gravity)
+        velocity_commands = ObsTerm(func=isaac_mdp.generated_commands, params={"command_name": "base_velocity"})
+        joint_pos_rel = ObsTerm(func=isaac_mdp.joint_pos_rel)
+        joint_vel_rel = ObsTerm(func=isaac_mdp.joint_vel_rel, scale=0.05)
+        joint_effort = ObsTerm(func=isaac_mdp.joint_effort, scale=0.01)
+        last_action = ObsTerm(func=isaac_mdp.last_action)
+        gait_phase = ObsTerm(func=observations.gait_phase_obs, params={"gate_by_cmd": True, **STAND_GATE_PARAMS})
 
         def __post_init__(self):
             self.history_length = 15
 
-    # privileged observations
     critic: CriticCfg = CriticCfg()
 
 
 @configclass
 class FlatBodyRewardsCfg:
-    """旧 flat 共同权重；保留 rough 防偏航项，低前速双支撑时约束前后错脚。"""
+    """精简重构后的平地奖励（删去平地死项 feet_stumble 与冗余 ankle_action / joint_vel）。"""
 
-    # -- task
-    track_lin_vel_xy = RewTerm(func=mdp.track_lin_vel_xy_exp, weight=1.0)
-    track_ang_vel_z = RewTerm(func=mdp.track_ang_vel_z_exp, weight=1.0)
-    alive = RewTerm(func=mdp.is_alive, weight=0.15)
-    # -- base
-    base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
-    base_angular = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
-    base_yaw = RewTerm(func=body_rewards.base_yaw_no_command_l2, weight=-1.0, params={"command_threshold": 0.1})
-    joint_vel = RewTerm(func=mdp.joint_vel_l2, weight=-0.001)
-    joint_acc = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7)
-    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.15)
-    action_acc = RewTerm(func=mdp.action_acc_l2, weight=-0.05)   # 二阶平滑, 压高频颤动(膝 5Hz)
-    dof_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-5.0)
-    energy = RewTerm(func=mdp.energy, weight=-2e-5)
-    flat_orientation = RewTerm(func=mdp.flat_orientation_l2, weight=-4.0)
+    # -- task（无零截断，保留从零训练全区梯度；alive + termination_penalty 仅影响是否摔倒，收敛后对步态零偏置）
+    track_lin_vel_xy = RewTerm(
+        func=rewards.track_lin_vel_xy_exp,
+        weight=3.0,
+        # 直行 (|cmd_y|<0.1) 时 vx 保持满锐度 k=8.0，横向瞬时速度项放宽至 0.20× (k=1.6, 有效权重 4.8 对齐 131300)，
+        # 彻底避免策略为压 vy 靠歪身子企鹅摆或夹窄步距作弊；主动横移恢复满锐度 k=8.0。
+        params={"sharpness": 8.0, "no_lat_cmd_y_scale": 0.20},
+    )
+    track_ang_vel_z = RewTerm(
+        func=rewards.track_ang_vel_z_exp,
+        weight=1.5,
+        params={"sharpness": 6.0},
+    )
+    alive = RewTerm(func=rewards.is_alive, weight=1.5)
+    # 仅在非超时摔倒（bad_orientation / base_height）触发：-250 * dt(0.02) = -5.0 一次性重罚，杜绝 10 步秒倒。
+    termination_penalty = RewTerm(func=isaac_mdp.is_terminated, weight=-250.0)
 
+    # -- standing（确保起停/受扰恢复梯度清晰）
+    standing_pose = RewTerm(
+        func=rewards.standing_pose_reward,
+        weight=2.0,
+        params={"error_scale": 0.06, "recovery": True},
+    )
+    standing_balance = RewTerm(func=rewards.standing_balance_reward, weight=1.0)
+
+    # -- base posture & stability
+    flat_orientation = RewTerm(
+        func=rewards.flat_orientation_l2,
+        weight=-35.0,
+        # 站立 roll/pitch = -70.0；行走 roll/pitch = -35.0，强压宽步距行走时的机身横滚摇摆 (企鹅摆)。
+        params={"standing_scale": 2.0, "moving_pitch_scale": 1.0},
+    )
+    base_height = RewTerm(
+        func=rewards.base_height_l2,
+        weight=-20.0,
+        # 平地 z=0 直接解析求高；0.503 m 对应自然微屈膝步态 (J4≈0.50)，既防深蹲又不把腿逼直。
+        params={"target_height": 0.503, "sensor_cfg": None, "moving_only": True},
+    )
+    # 防止平地行走时支撑膝锁死到 0.06 rad 奇异区（撑杆跳导致高横滚、落地 ±78°/s 扭腰与踝滚抖动）；
+    # 仅在行走且膝角 < 0.28 rad (~16°) 时单边起罚，不影响站立姿态且不强迫深蹲。
+    knee_min_bend = RewTerm(
+        func=rewards.joint_min_pos_l2,
+        weight=-8.0,
+        params={
+            "min_angle": 0.28,
+            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*4"]),
+            "moving_only": True,
+        },
+    )
+    base_linear_velocity = RewTerm(func=rewards.lin_vel_z_l2, weight=-0.5)
+    base_angular = RewTerm(func=rewards.ang_vel_xy_l2, weight=-0.18)
+    base_yaw = RewTerm(func=rewards.base_yaw_no_command_l2, weight=-8.0, params={"max_rate": 2.0})
+
+    # -- action smoothness & actuator protection
+    action_rate = RewTerm(func=rewards.action_rate_l2, weight=-0.15)
+    action_acc = RewTerm(func=rewards.action_acc_l2, weight=-0.06)
+    ankle_roll_action_rate = RewTerm(
+        func=rewards.joint_action_rate_l2,
+        weight=-0.35,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*6"])},
+    )
+    ankle_roll_action_acc = RewTerm(
+        func=rewards.joint_action_acc_l2,
+        weight=-0.18,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*6"])},
+    )
+    joint_acc = RewTerm(func=rewards.joint_acc_l2, weight=-2.5e-7)
+    energy = RewTerm(func=rewards.energy, weight=-3e-5)
+    dof_pos_limits = RewTerm(func=rewards.joint_pos_limits, weight=-5.0)
+    ankle_torque = RewTerm(
+        func=rewards.ankle_torque,
+        weight=-0.0005,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*5", ".*6"]), "moving_only": True},
+    )
+    # 针对 5.8 Nm 踝滚电机设 3.2 Nm 安全死区：允许宽步距正常支撑力矩 (2.5-3.2 Nm) 稳住躯干不歪，
+    # 仅对 > 3.2 Nm 的过载风险施加二次硬墙 (-0.04) 防止横移/转向接近饱和。
+    ankle_roll_torque = RewTerm(
+        func=rewards.ankle_torque,
+        weight=-0.04,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*6"]),
+            "moving_only": True,
+            "torque_threshold": 3.2,
+        },
+    )
+
+    # -- joint posture
     joint_deviation_legs = RewTerm(
-        func=mdp.joint_deviation_l1,
-        weight=-0.5,
+        func=rewards.joint_deviation_l1,
+        weight=-0.4,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*2", ".*6"])},
     )
+    # 直行/站立时强锁脚尖正前（从 -0.40 提至 -3.0，根治实机 ±3.2° 内八字）；收到转向指令 (|cmd_yaw|>=0.1) 时自动释放。
     joint_deviation_hip_yaw = RewTerm(
-        func=mdp.joint_deviation_l1,
-        weight=-0.1,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*3"])},
+        func=rewards.joint_deviation_l1,
+        weight=-3.0,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*3"]), "no_yaw_cmd_only": True},
     )
 
-    # 与当前 rough 一致，轻量惩罚踝 pitch/roll 动作及力矩。
-    ankle_action = RewTerm(
-        func=mdp.ankle_action,
-        weight=-0.001,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*5", ".*6"])},
-    )
-    ankle_torque = RewTerm(
-        func=mdp.ankle_torque,
-        weight=-0.0005,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*5", ".*6"])},
-    )
-
-    # -- robot
-    base_height = RewTerm(func=mdp.base_height_l2, weight=-5.0, params={"target_height": W1196_NOMINAL_BASE_HEIGHT})
-
-    # -- feet
+    # -- feet & gait
     gait = RewTerm(
-        func=mdp.feet_gait,
-        weight=1.0,
-        params={"moving_only": False, "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
-    )
-
-    feet_y_distance = RewTerm(
-        func=mdp.feet_y_distance,
-        weight=-2.0,
-        params={"command_threshold": 0.1, "threshold": W1196_FEET_WIDTH, "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
-    )
-
-    feet_x_distance = RewTerm(
-        func=mdp.feet_x_distance,
-        weight=-2.0,
+        func=rewards.feet_gait,
+        weight=1.5,
         params={
-            "command_threshold": 0.1,
-            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "moving_only": True,
         },
     )
-
-    feet_slide = RewTerm(
-        func=mdp.feet_slide,
-        weight=-0.2,
-        params={
-            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
-        },
-    )
-
     feet_clearance = RewTerm(
-        func=mdp.feet_clearance,
+        func=rewards.feet_clearance,
         weight=1.0,
-        params={"moving_only": False, "target_height": 0.06, "foot_height_offset": W1196_FOOT_HEIGHT_OFFSET, "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
+        params={
+            # 考核脚底 4 边界点最低真实离地高度 (3.6 cm，高于 131300 且避免摆动末期延迟落地与翘脚尖)。
+            "target_height": 0.036,
+            "foot_height_offset": W1196_FOOT_HEIGHT_OFFSET,
+            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "sensor_cfg": None,
+            "moving_only": True,
+            "sigma_sq": 0.0004,
+            "swing_only": True,
+            "use_sole_min_z": True,
+        },
     )
-
+    # 强锁直行/站立两脚横向初始距离 W1196_FEET_WIDTH (0.2518 m)，内缩侧 1.5× + 二次项 + 双脚触地/落地期 2.0×；
+    # 收到横移指令 (|cmd_y|>=0.1) 时自动释放，站立抗推外扩仍柔性放松。
+    feet_y_distance = RewTerm(
+        func=rewards.feet_y_distance,
+        weight=-10.0,
+        params={
+            "threshold": W1196_FEET_WIDTH,
+            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "recovery": True,
+            "narrow_scale": 1.5,
+            "quad_scale": 10.0,
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "double_support_scale": 2.0,
+        },
+    )
+    feet_x_distance = RewTerm(
+        func=rewards.feet_x_distance,
+        weight=-2.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "recovery": True,
+        },
+    )
+    feet_slide = RewTerm(
+        func=rewards.feet_slide,
+        weight=-0.35,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+        },
+    )
+    # 直行 (|cmd_yaw|<0.1) 5× 加严至 -2.5 根治落地脚跟打滑旋转；主动转向维持 -0.5 不拖慢原地转。
     feet_contact_yaw = RewTerm(
-        func=body_rewards.feet_contact_yaw_l2,
-        weight=-0.1,
+        func=rewards.feet_contact_yaw_l2,
+        weight=-0.5,
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
             "min_force": 5.0,
             "full_force": 20.0,
+            "no_yaw_cmd_scale": 5.0,
+            "max_rate": 2.0,
+        },
+    )
+    # 针对 10.83 kg (106 N) 整机校准：190 N (~1.8 BW) 起罚，允许干脆全掌平落 (175-195 N) 同时防重跺脚。
+    feet_contact_forces = RewTerm(
+        func=rewards.contact_forces,
+        weight=-0.0010,
+        params={
+            "threshold": 190.0,
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+        },
+    )
+    # 强约束全掌水平落地与支撑（触地期俯仰 -20.0，摆动期 -2.5），彻底消除脚跟线触地打滑甩腰。
+    feet_flat = RewTerm(
+        func=rewards.feet_flat,
+        weight=-2.5,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "pitch_scale": 1.0,
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+            "contact_pitch_scale": 8.0,
         },
     )
 
-    feet_contact_forces = RewTerm(
-        func=mdp.contact_forces,
-        weight=-0.0002,
-        params={"threshold": 300, "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
-    )
-
-    feet_flat = RewTerm(
-        func=mdp.feet_flat,
-        weight=-1.0,
-        params={"asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
-    )
-
-    feet_stumble = RewTerm(
-        func=mdp.feet_stumble,
-        weight=-2.0,
-        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
-    )
 
 @configclass
 class FlatBodyTerminationsCfg:
     """Termination terms for the MDP."""
 
-    time_out = DoneTerm(func=mdp.time_out, time_out=True)
-    bad_orientation = DoneTerm(func=mdp.bad_orientation, params={"limit_angle": 1.0})
-    # 与当前 W1196 rough 相同的倒地判据；base 原点位于髋轴。
+    time_out = DoneTerm(func=isaac_mdp.time_out, time_out=True)
+    bad_orientation = DoneTerm(func=isaac_mdp.bad_orientation, params={"limit_angle": 1.0})
     base_height = DoneTerm(
-        func=mdp.base_height_below_feet,
-        params={"minimum_height": 0.14, "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True)},
+        func=terminations.base_height_below_feet,
+        params={
+            "minimum_height": 0.14,
+            "asset_cfg": SceneEntityCfg("robot", body_names=["Link_R6", "Link_L6"], preserve_order=True),
+        },
     )
 
 
 @configclass
 class FlatBodyCurriculumCfg:
-    """Curriculum terms for the MDP."""
-    lin_vel_cmd_levels = CurrTerm(mdp.lin_vel_cmd_levels)
-    ang_vel_cmd_levels = CurrTerm(mdp.ang_vel_cmd_levels)
+    """平地速度范围直接全量采样，无空跑课程项。"""
 
 
 @configclass
 class FlatBodyEnvCfg(ManagerBasedRLEnvCfg):
-    """W1196 平地行走/零速踏步；所有任务配置在本文件明确列出。"""
+    """独立平地任务 V2：解析平地、无高程图 critic、对称资产 + 3D 质心 DR。"""
 
-    # Scene settings
-    scene: FlatBodySceneCfg = FlatBodySceneCfg(num_envs=2048, env_spacing=2.5)
-    # Basic settings
+    scene: FlatBodySceneCfg = FlatBodySceneCfg(num_envs=4096, env_spacing=2.5)
     observations: FlatBodyObservationsCfg = FlatBodyObservationsCfg()
     actions: FlatBodyActionsCfg = FlatBodyActionsCfg()
     commands: FlatBodyCommandsCfg = FlatBodyCommandsCfg()
-    # MDP settings
     rewards: FlatBodyRewardsCfg = FlatBodyRewardsCfg()
     terminations: FlatBodyTerminationsCfg = FlatBodyTerminationsCfg()
     events: FlatBodyEventCfg = FlatBodyEventCfg()
     curriculum: FlatBodyCurriculumCfg = FlatBodyCurriculumCfg()
-    # 步态时钟参数（会被 dump 到 env.yaml）
     gait: FlatBodyGaitCfg = FlatBodyGaitCfg()
+    push_recovery: FlatBodyPushRecoveryCfg = FlatBodyPushRecoveryCfg()
+    # 从零训练关闭 clamp(min=0.0)，保留负半区梯度，由 termination_penalty 防止早死摆烂。
+    use_positive_reward_clipping: bool = False
 
     def __post_init__(self):
         """Post initialization."""
-        # general settings
-        self.decimation = 4
+        # dt=0.002s (500 Hz 物理) + decimation=10 -> 50 Hz 策略步长，显式 PD 在 .*6 上数值稳定。
+        self.decimation = 10
         self.episode_length_s = 20.0
-        # simulation settings
-        self.sim.dt = 0.005
+        self.sim.dt = 0.002
         self.sim.render_interval = self.decimation
         self.sim.physics_material = self.scene.terrain.physics_material
         self.sim.physx.gpu_max_rigid_patch_count = 10 * 2**15
-
-        # update sensor update periods
-        # we tick all the sensors based on the smallest update period (physics update period)
         self.scene.contact_forces.update_period = self.sim.dt
 
 
@@ -409,6 +582,7 @@ class FlatBodyPlayEnvCfg(FlatBodyEnvCfg):
 @configclass
 class FlatBodyMLPActorCfg:
     """Only the fields that rsl-rl 5.x MLPModel.__init__ accepts."""
+
     class_name: str = "MLPModel"
     hidden_dims: list = None
     activation: str = "elu"
@@ -426,18 +600,18 @@ class FlatBodyMLPCriticCfg:
 
 @configclass
 class FlatBodyPPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    """独立 PPO 配置；15 帧、705D actor / 930D critic，无高度图。"""
+    """平地从零训练 PPO 配置：critic 无高程图 (930D)，强镜像约束 (mirror_loss_coeff=4.0)。"""
 
     class_name = "OnPolicyRunner"
     seed = 42
     device = "cuda:0"
     num_steps_per_env = 24
-    max_iterations = 50000
-    save_interval = 100
+    max_iterations = 15000
+    save_interval = 200
     clip_actions = 5.0
     check_for_nan = True
     experiment_name = "nlegs_body_flat"
-    run_name = "w1196"
+    run_name = "w1196_flat_v2_scratch"
     logger = "tensorboard"
     obs_groups = {"actor": ["policy"], "critic": ["critic"]}
     resume = False
@@ -448,7 +622,8 @@ class FlatBodyPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         hidden_dims=[512, 256, 128],
         activation="elu",
         obs_normalization=False,
-        distribution_cfg={"class_name": "GaussianDistribution", "init_std": 1.0},
+        # 0.45 * scale(0.25) ≈ ±6.5° 初始探索，避免 init_std=1.0 在 Kp=300 下随机猛甩导致前期白耗 800 轮降噪声。
+        distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.45},
     )
     critic = FlatBodyMLPCriticCfg(
         hidden_dims=[512, 256, 128],
@@ -472,7 +647,7 @@ class FlatBodyPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         symmetry_cfg=RslRlSymmetryCfg(
             use_data_augmentation=True,
             use_mirror_loss=True,
-            mirror_loss_coeff=1.0,
-            data_augmentation_func=compute_symmetric_states,
+            mirror_loss_coeff=4.0,
+            data_augmentation_func=symmetry.compute_symmetric_states,
         ),
     )

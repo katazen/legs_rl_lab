@@ -1,4 +1,4 @@
-"""实机策略切换状态机；自动异常只报告，手柄 B 中断并保持目标。"""
+"""实机策略切换；方向键按次调速，方向键行走时 B 清零速度。"""
 
 from pathlib import Path
 import time
@@ -55,6 +55,20 @@ class MultiTaskController:
                            "crouch": up.motion.positions[0, up.sim2real]}
         else:
             self.pose_q = {"stand": walk.default_real.copy()}
+        ready = cfg.get("ready_joint_pos")
+        if ready is not None:
+            if not isinstance(ready, dict) or set(ready) != set(walk.real_joint_names):
+                raise ValueError("ready_joint_pos 必须按名称配置全部 12 个实机关节")
+            try:
+                goal = np.asarray([ready[name] for name in walk.real_joint_names], dtype=np.float32)
+            except (TypeError, ValueError):
+                raise ValueError("ready_joint_pos 必须为有限角度值（rad）") from None
+            if goal.shape != walk.default_real.shape or not np.isfinite(goal).all():
+                raise ValueError("ready_joint_pos 必须为 12 个有限角度值（rad）")
+            if up is not None and not np.allclose(goal, self.pose_q["stand"], atol=1e-5):
+                raise ValueError("启用起身策略时 ready_joint_pos 必须与起身末帧一致")
+            # 准备目标独立于策略默认角，避免改变网络观测和动作的参考零点。
+            self.pose_q["stand"] = goal
         if up is not None and cfg.get("crouch_calibration") is not None:
             self._calibrate_crouch(cfg["crouch_calibration"])
         for name, p in self.policies.items():
@@ -75,7 +89,7 @@ class MultiTaskController:
         self.end_announced = False
         self.key_escape = False
         if not getattr(node, "preflight_only", False):
-            print("[注意] 手柄 B 中断并保持最后目标（不会切断电机）；4 须扶稳/吊起。")
+            print("[注意] 摇杆模式 B 无功能；方向键行走时 B 清零速度，方向键非行走时 B 中断并保持目标。4 须扶稳/吊起。")
             self.show_status()
 
     def _calibrate_crouch(self, calibration):
@@ -85,10 +99,14 @@ class MultiTaskController:
 
     def show_status(self):
         crouch_key = "；2/LB+X 下蹲" if "crouch" in self.policies else ""
-        move_input = "左摇杆" if self.joy_move_mode == "stick" else "左方向键"
+        move_input = "左摇杆" if self.joy_move_mode == "stick" else "左方向键每按一次增减0.1m/s"
+        b_action = "B 无功能"
+        if self.joy_move_mode == "dpad":
+            b_action = "B 清零全部速度、策略继续" if self.state == "walking" else "B 中断并保持目标"
         label, actions = {
             "wait_current": ("等待关节/IMU", "收到后保持当前姿态"),
-            "stand_ready": ("站立就绪", f"1/LB+A 走路{crouch_key}；4/LB+Start 慢回站姿"),
+            "hardware_fault": ("硬件掉线，行走已撤销", "扶稳，排除故障，松开手柄后按 Back/R 重新接管"),
+            "stand_ready": ("保持当前姿态", f"站姿符合条件后 1/LB+A 走路{crouch_key}；4/LB+Start 慢回准备姿态"),
             "crouch_ready": ("下蹲就绪", "3/LB+Y 起身；4/LB+Start 慢回站姿"),
             "walking": ("行走中", f"0/Start 立即停策略并回站姿；W/S 前后 A/D 左右 Q/E 转向；{move_input}移动、右摇杆转向；RB 切换移动输入；空格零速"),
             "standing_transition": ("慢回站姿中", "请等待，不能切换"),
@@ -96,7 +114,7 @@ class MultiTaskController:
             "rising": ("起身中", "请等待，不能切换"),
             "stopped": ("手柄中断", "R/Back 解锁；4/LB+Start 慢回站姿"),
         }[self.state]
-        print(f"[操作提示] {label} | {actions} | 手柄 B 中断", flush=True)
+        print(f"[操作提示] {label} | {actions} | {b_action}", flush=True)
 
     def change(self, state, reason):
         self.state = state
@@ -119,6 +137,17 @@ class MultiTaskController:
         self.n._close_log()
         self.change("stopped", reason)
 
+    def hardware_fault(self, reason):
+        if self.state == "hardware_fault":
+            return
+        self.has_target = False
+        self.active = self.pending_target = None
+        self.n._clear_cmd_sources()
+        self.n._close_log()
+        self.n._joy_needs_release = True
+        self.n.get_logger().warn(reason)
+        self.change("hardware_fault", reason)
+
     def closest_pose(self):
         q = self.n.obs_raw[7:19]
         return min(self.pose_q, key=lambda pose: np.linalg.norm(q - self.pose_q[pose]))
@@ -140,6 +169,10 @@ class MultiTaskController:
 
     def request(self, task):
         n, now = self.n, time.monotonic()
+        if self.state == "hardware_fault" and task == "reset":
+            return n._request_rearm()
+        if not self.has_target or not n._current_state_ready():
+            return self.reject("等待所有关节和 IMU 就绪；本次请求不排队")
         if task in ("walk", "crouch", "rise") and task not in self.policies:
             return self.reject(f"{task} 任务已禁用")
         if task == "halt":
@@ -170,11 +203,22 @@ class MultiTaskController:
                 self.change("stand_ready", "走路策略已停止，直接下发默认站姿")
                 n._publish_target()
                 return True
-            return self.reject("停步回站姿只用于走路；其他动作可按手柄 B 中断")
+            return self.reject("停步回站姿只用于走路")
         required = {"walk": "stand_ready", "crouch": "stand_ready", "rise": "crouch_ready"}
         if task not in required or self.state != required[task] or self.active == task:
             label = {"walk": "走路", "crouch": "下蹲", "rise": "起身"}.get(task, task)
             return self.reject(f"{label}未启动：当前任务状态不允许")
+        if task == "walk":
+            q_error = np.abs(n.obs_raw[7:19] - n.default_real)
+            worst = int(np.argmax(q_error))
+            quat = n.obs_raw[3:7].astype(np.float64)
+            quat /= np.linalg.norm(quat)
+            vertical = 1.0 - 2.0 * (quat[1]**2 + quat[2]**2)
+            tilt = np.degrees(np.arccos(np.clip(vertical, -1.0, 1.0)))
+            if q_error[worst] > 0.25 or tilt > 12.0:
+                return self.reject(f"不在起步姿态：{n.real_joint_names[worst]} 偏离默认角 "
+                                   f"{q_error[worst]:.3f} rad（上限 0.25），机身倾斜 {tilt:.1f}°"
+                                   "（上限 12°）。扶稳后可用 LB+Start 慢回准备姿态，然后重新按 LB+A。")
         p = self.policies[task]
         p.policy_step = 0
         p.last_action[:] = 0.
@@ -238,6 +282,7 @@ class MultiTaskController:
                 return
             self.has_target = True
             n._clear_cmd_sources()
+            n._joy_needs_release = True
             self.change(self.closest_pose() + "_ready", "保持实测角度，按关节角选择就近任务入口")
         if not self.has_target:
             return
@@ -247,7 +292,12 @@ class MultiTaskController:
         self.update_state()
         if self.active:
             p = self.policies[self.active]
-            joy = n._joy_cmd if now - n._last_joy_rx < n.ctrl_timeout else np.zeros(3)
+            if now - n._last_joy_rx >= n.ctrl_timeout:
+                # Expire the stored increment too; reconnecting must not resume an old speed.
+                n._joy_cmd[:] = 0.
+                if self.joy_move_mode == "dpad" and n._last_joy_rx >= 0.:
+                    self.joy_wait_neutral = True
+            joy = n._joy_cmd
             desired = np.clip(n._kb_cmd + joy, n.cmd_min, n.cmd_max) if self.state == "walking" else np.zeros(3)
             n.cmd[:] = desired
             p.cmd[:] = n.cmd
@@ -307,19 +357,26 @@ class MultiTaskController:
             print(f"[键盘速度设置] 前后={vx:.2f}m/s，左右={vy:.2f}m/s，转向={wz:.2f}rad/s；未含手柄输入。")
             self.show_status()
 
-    def movement_axes(self, axes, buttons):
+    def movement_command(self, axes, buttons):
         # game_controller_node: 方向键是 SDL buttons 11..14，扳机不参与回中检查。
         stick = np.asarray(axes, np.float32)[[1, 0, 2]]
         stick = np.where(np.abs(stick) > self.n.deadzone, stick, 0.)
-        dpad = np.array([int(buttons[11] == 1) - int(buttons[12] == 1),
-                         int(buttons[13] == 1) - int(buttons[14] == 1)], np.float32)
         if self.joy_wait_neutral:
-            if not np.any(stick) and not any(buttons[11:15]):
+            b_index = self.buttons["b"]
+            b_down = self.joy_move_mode == "dpad" and b_index < len(buttons) and buttons[b_index] == 1
+            if not np.any(stick) and not any(buttons[11:15]) and not b_down:
                 self.joy_wait_neutral = False
             return np.zeros(3, np.float32)
+        command = stick * np.where(stick >= 0.0, self.n.cmd_max, -self.n.cmd_min)
         if self.joy_move_mode == "dpad":
-            stick[:2] = dpad
-        return stick
+            def edge(index):
+                return int(buttons[index] == 1 and (
+                    index >= len(self.n._prev_buttons) or self.n._prev_buttons[index] != 1))
+            delta = np.array([edge(11) - edge(12), edge(13) - edge(14)], np.float32)
+            # Store physical m/s, not normalized stick amplitudes: one press is always 0.1.
+            command[:2] = np.clip(np.round(self.n._joy_cmd[:2] + 0.1 * delta, 6),
+                                  self.n.cmd_min[:2], self.n.cmd_max[:2])
+        return command
 
     def joy(self, msg):
         n = self.n
@@ -328,7 +385,12 @@ class MultiTaskController:
             return i < len(buttons) and buttons[i] == 1
         def pressed(name):
             return down(name, msg.buttons) and not down(name, n._prev_buttons)
-        if pressed("b"):
+        if down("b", msg.buttons) and self.joy_move_mode == "dpad" and self.state == "walking":
+            n._clear_cmd_sources()
+            self.joy_wait_neutral = True
+            if pressed("b"):
+                print("[手柄速度] B 已清零前后、左右和转向速度；策略继续。松开 B、方向键和摇杆后再操作。", flush=True)
+        elif self.joy_move_mode == "dpad" and pressed("b"):
             self.request("halt")
         elif pressed("back"):
             self.request("reset")
@@ -343,7 +405,7 @@ class MultiTaskController:
             self.joy_move_mode = "dpad" if self.joy_move_mode == "stick" else "stick"
             self.joy_wait_neutral = True
             n._joy_cmd[:] = 0.
-            label = "左方向键" if self.joy_move_mode == "dpad" else "左摇杆"
+            label = "方向键按次调速（每次±0.1m/s，B 清零）" if self.joy_move_mode == "dpad" else "左摇杆"
             print(f"[手柄移动输入] 已切换为{label}；松开方向键、左摇杆和右摇杆横轴后生效。键盘指令保持不变。", flush=True)
         n._prev_buttons = list(msg.buttons)
         if self.state != "walking":

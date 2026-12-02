@@ -85,3 +85,41 @@ W1196_CFG = W1196ArticulationCfg(
         "joint_L1", "joint_L2", "joint_L3", "joint_L4", "joint_L5", "joint_L6",
     ],
 )
+
+
+# 2026-11-24 W1196 实机 4/5/6 号悬空辨识后的纯 DelayedPD 资产配置（配合 sim.dt=0.002s, decimation=10）。
+# 仅保留实测名义默认值以确保 deploy.yaml / sim2sim_body.py 导出稳定；训练中的不确定性由任务启动期 DR 独立随机化。
+W1196_PD_CFG = W1196_CFG.replace(
+    actuators={
+        "legs": DelayedPDActuatorCfg(
+            joint_names_expr=[".*1", ".*2", ".*3", ".*4", ".*5"],
+            effort_limit=26.0,
+            effort_limit_sim=26.0,
+            velocity_limit=12.0,
+            velocity_limit_sim=12.0,
+            stiffness={".*1": 300.0, ".*2": 300.0, ".*3": 300.0, ".*4": 300.0, ".*5": 300.0},
+            damping={".*1": 5.0, ".*2": 5.0, ".*3": 5.0, ".*4": 5.0, ".*5": 5.0},
+            armature=0.048,
+            friction=0.45,
+            dynamic_friction=0.45,
+            viscous_friction=0.0,
+            min_delay=2,
+            max_delay=6,
+        ),
+        "ankle_roll": DelayedPDActuatorCfg(
+            joint_names_expr=[".*6"],
+            stiffness=50.0,
+            damping=1.0,
+            armature=0.002,
+            effort_limit=5.8,
+            effort_limit_sim=5.8,
+            velocity_limit=29.0,
+            velocity_limit_sim=29.0,
+            friction=0.08,
+            dynamic_friction=0.08,
+            viscous_friction=0.0,
+            min_delay=2,
+            max_delay=6,
+        ),
+    },
+)
