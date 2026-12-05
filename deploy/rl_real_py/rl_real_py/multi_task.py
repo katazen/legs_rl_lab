@@ -1,4 +1,4 @@
-"""实机策略切换；默认摇杆控速，RB 切方向键按住恒定 0.3 m/s（松开归零），Start 退出控制并保持当前姿态。"""
+"""实机策略切换；默认摇杆控速，RB 切方向键按住恒定 0.3 m/s（松开归零），Back 退出控制并保持当前姿态。"""
 
 from pathlib import Path
 import time
@@ -90,7 +90,7 @@ class MultiTaskController:
         self.end_announced = False
         self.key_escape = False
         if not getattr(node, "preflight_only", False):
-            print("[注意] 默认左摇杆控速，RB 切换方向键按住恒定 0.3m/s（松开归零）；B 无功能；单按 Start/0 退出控制并保持当前姿态；4/LB+Start 须扶稳/吊起。")
+            print("[注意] 默认左摇杆控速，RB 切换方向键按住恒定 0.3m/s（松开归零）；B 无功能；控制中单按 Back/0 退出控制并保持当前姿态；4/LB+Start 须扶稳/吊起。")
             self.show_status()
 
     def _calibrate_crouch(self, calibration):
@@ -106,10 +106,10 @@ class MultiTaskController:
             "hardware_fault": ("硬件掉线，控制已撤销", "扶稳，排除故障，松开手柄后按 Back/R 重新接管"),
             "stand_ready": ("保持当前姿态", f"站姿符合条件后 1/LB+A 走路{crouch_key}；4/LB+Start 慢回准备姿态"),
             "crouch_ready": ("下蹲就绪", "3/LB+Y 起身；4/LB+Start 慢回站姿"),
-            "walking": ("行走中", f"0/Start 退出控制并保持当前姿态；W/S 前后 A/D 左右 Q/E 转向；{move_input}、右摇杆转向；RB 切换摇杆/方向键；空格零速"),
-            "standing_transition": ("慢回站姿中", "0/Start 随时停下保持当前姿态；否则请等待完成"),
-            "lowering": ("下蹲中", "0/Start 随时停下保持当前姿态"),
-            "rising": ("起身中", "0/Start 随时停下保持当前姿态"),
+            "walking": ("行走中", f"0/Back 退出控制并保持当前姿态；W/S 前后 A/D 左右 Q/E 转向；{move_input}、右摇杆转向；RB 切换摇杆/方向键；空格零速"),
+            "standing_transition": ("慢回站姿中", "0/Back 随时停下保持当前姿态；否则请等待完成"),
+            "lowering": ("下蹲中", "0/Back 随时停下保持当前姿态"),
+            "rising": ("起身中", "0/Back 随时停下保持当前姿态"),
             "stopped": ("人工中断", "R/Back 解锁；4/LB+Start 慢回站姿"),
         }[self.state]
         print(f"[操作提示] {label} | {actions}", flush=True)
@@ -382,9 +382,13 @@ class MultiTaskController:
         def pressed(name):
             return down(name, msg.buttons) and not down(name, n._prev_buttons)
         if pressed("back"):
-            self.request("reset")
+            if self.state in ("walking", "standing_transition", "lowering", "rising"):
+                self.request("stop")
+            else:
+                self.request("reset")
         elif pressed("start"):
-            self.request("return_stand" if down("lb", msg.buttons) else "stop")
+            if down("lb", msg.buttons):
+                self.request("return_stand")
         elif down("lb", msg.buttons):
             for button, task in (("a", "walk"), ("x", "crouch"), ("y", "rise")):
                 if pressed(button):
