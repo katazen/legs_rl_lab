@@ -11,8 +11,10 @@ def load_settings(config_file):
     with path.open() as stream:
         cfg = yaml.safe_load(stream)
     roots = (*path.parents, *Path(__file__).resolve().parents)
-    root = next((p for p in roots
-                 if (p / "deploy/start_real.sh").is_file() and (p / "logs").is_dir()), None)
+    root = next(
+        (p for p in roots if (p / "source/legs_rl_lab").is_dir() or (p / "deploy/rl_real_py").is_dir()),
+        None,
+    )
     if root is None:
         raise ValueError("找不到 legs_rl_lab 根目录")
     cfg["tasks"] = {name: None if value is None else str((root / Path(value).expanduser()).resolve())

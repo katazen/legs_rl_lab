@@ -1,0 +1,15 @@
+[Unit]
+Description=Nlegs robot control and power-on readiness
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-%E/nlegs-real/ros.env
+ExecStart=/bin/bash %E/nlegs-real/deploy/start_real.sh --service
+Restart=no
+KillMode=control-group
+TimeoutStopSec=12s
+
+[Install]
+WantedBy=default.target

@@ -53,13 +53,21 @@ public:
   Limits limits() const { return limits_; }
   void receive_data(float q, float dq, float effort, uint8_t err, uint8_t mos, uint8_t rotor) {
     std::lock_guard<std::mutex> lock(mutex_);
-    q_ = q; dq_ = dq; effort_ = effort; err_ = err;
+    q_ = q; dq_ = dq; effort_ = effort;
+    update_error_locked(err);
     mos_ = mos; rotor_ = rotor;
     stamp_ = std::chrono::steady_clock::now();
   }
   void receive_error(uint8_t err) {
     std::lock_guard<std::mutex> lock(mutex_);
-    err_ = err & 0x0f;
+    update_error_locked(err & 0x0f);
+  }
+  // Keep feedback_health() truthful while letting the gate see faults between polls.
+  int take_feedback_fault() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int event = pending_feedback_fault_;
+    pending_feedback_fault_ = 0;
+    return event;
   }
   float Get_Position() const { std::lock_guard<std::mutex> lock(mutex_); return q_; }
   float Get_Velocity() const { std::lock_guard<std::mutex> lock(mutex_); return dq_; }
@@ -87,11 +95,17 @@ public:
     }
   }
 private:
+  void update_error_locked(uint8_t code) {
+    if (code > 1) pending_feedback_fault_ = code;
+    else if (code == 0 && err_ == 1 && pending_feedback_fault_ == 0) pending_feedback_fault_ = -1;
+    err_ = code;
+  }
   uint32_t slave_ = 0, master_ = 0;
   Limits limits_{};
   mutable std::mutex mutex_;
   float q_ = 0, dq_ = 0, effort_ = 0;
   uint8_t err_ = 0, mos_ = 0, rotor_ = 0;
+  int pending_feedback_fault_ = 0;  // -1 means an enabled-to-disabled transition.
   std::chrono::steady_clock::time_point stamp_{};
 };
 
@@ -113,8 +127,11 @@ public:
     motors_.emplace(motor->GetSlaveId(), motor);
     if (motor->GetMasterId()) motors_.emplace(motor->GetMasterId(), motor);
   }
-  void enable(const Motor& motor) {
+  void request_enable(const Motor& motor) {
     control_cmd(motor.GetSlaveId(), 0xFC);
+  }
+  void enable(const Motor& motor) {
+    request_enable(motor);
     usleep(100000);
     receive();
   }
@@ -161,14 +178,29 @@ public:
 private:
   void receive() {
 #ifndef USE_CAN_COMMUNICATION
-    ReceiveFrame frame{};
-    if (!serial_->recv(reinterpret_cast<uint8_t*>(&frame), 0xAA, sizeof(frame))) return;
-    if (frame.end != 0x55 || (frame.flags & 0x3f) != 8) return;
-    if (frame.command == 0x11) receive_feedback(frame.can_id, frame.data);
-    else if (frame.command == 0xEE) {
-      const auto found = motors_.find(frame.can_id);
-      if (found != motors_.end()) found->second->receive_error(frame.data[0] >> 4);
+    // One bounded read per call: consume a burst without waiting for subsequent replies.
+    std::lock_guard<std::mutex> lock(rx_mutex_);
+    const ssize_t count = serial_->recv(rx_bytes_.data() + rx_tail_, kReadBudget);
+    if (count < 0) throw std::runtime_error("USB-CAN feedback read failed");
+    if (count == 0) return;
+    const size_t size = rx_tail_ + static_cast<size_t>(count);
+    size_t offset = 0;
+    while (offset < size) {
+      if (rx_bytes_[offset] != 0xAA) { ++offset; continue; }
+      if (size - offset < sizeof(ReceiveFrame)) break;
+      ReceiveFrame frame;
+      std::memcpy(&frame, rx_bytes_.data() + offset, sizeof(frame));
+      if (frame.end != 0x55 || (frame.flags & 0x3f) != 8) { ++offset; continue; }
+      offset += sizeof(frame);
+      const uint32_t id = frame.can_id;
+      if (frame.command == 0x11) receive_feedback(id, frame.data);
+      else if (frame.command == 0xEE) {
+        const auto found = motors_.find(id);
+        if (found != motors_.end()) found->second->receive_error(frame.data[0] >> 4);
+      }
     }
+    rx_tail_ = size - offset;
+    if (rx_tail_) std::memmove(rx_bytes_.data(), rx_bytes_.data() + offset, rx_tail_);
 #endif
   }
   void control_cmd(uint32_t id, uint8_t cmd) {
@@ -191,6 +223,10 @@ private:
   std::shared_ptr<SocketCAN> socket_;
 #else
   SerialPort::SharedPtr serial_;
+  static constexpr size_t kReadBudget = 4096;
+  std::mutex rx_mutex_;
+  std::array<uint8_t, kReadBudget + sizeof(ReceiveFrame) - 1> rx_bytes_{};
+  size_t rx_tail_ = 0;
 #endif
 };
 }  // namespace robot_motor

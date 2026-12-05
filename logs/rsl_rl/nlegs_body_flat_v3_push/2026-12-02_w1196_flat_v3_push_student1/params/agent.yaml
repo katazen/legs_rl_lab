@@ -1,20 +1,24 @@
 seed: 42
 device: cuda:0
 num_steps_per_env: 24
-max_iterations: 50000
+max_iterations: 800
 empirical_normalization: {}
-obs_groups: {}
+obs_groups:
+  actor:
+  - policy
+  critic:
+  - critic
 clip_actions: 5.0
 check_for_nan: true
-save_interval: 100
-experiment_name: nlegs_rough
-run_name: ''
+save_interval: 200
+experiment_name: nlegs_body_flat_v3_push
+run_name: w1196_flat_v3_push_teacher2
 logger: tensorboard
 neptune_project: isaaclab
 wandb_project: isaaclab
-resume: false
-load_run: .*
-load_checkpoint: model_.*.pt
+resume: true
+load_run: warmstart_from_v2_teacher4b
+load_checkpoint: model_0.pt
 class_name: OnPolicyRunner
 actor:
   class_name: MLPModel
@@ -26,7 +30,7 @@ actor:
   obs_normalization: false
   distribution_cfg:
     class_name: GaussianDistribution
-    init_std: 1.0
+    init_std: 0.45
 critic:
   class_name: MLPModel
   hidden_dims:
@@ -43,7 +47,7 @@ algorithm:
   schedule: adaptive
   gamma: 0.99
   lam: 0.95
-  entropy_coef: 0.01
+  entropy_coef: 0.005
   desired_kl: 0.01
   max_grad_norm: 1.0
   optimizer: adam
@@ -56,6 +60,6 @@ algorithm:
   symmetry_cfg:
     use_data_augmentation: true
     use_mirror_loss: true
-    data_augmentation_func: legs_rl_lab.tasks.nlegs_task.mdp.symmetry:compute_symmetric_states
-    mirror_loss_coeff: 1.0
+    data_augmentation_func: legs_rl_lab.tasks.nlegs_task.task.flat_v3_push.mdp.symmetry:compute_symmetric_states
+    mirror_loss_coeff: 4.0
 policy: {}

@@ -19,8 +19,8 @@ import numpy as np
 import yaml
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile
-from std_msgs.msg import Float64MultiArray, String
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Float64MultiArray, MultiArrayDimension, String
 from sensor_msgs.msg import JointState, Imu, Joy
 from ament_index_python.packages import get_package_share_directory
 
@@ -34,6 +34,64 @@ def gravity_from_quat(q):
     return np.array([2 * (-z * x + w * y),
                      -2 * (z * y + w * x),
                      1 - 2 * (w * w + z * z)], dtype=np.float32)
+
+
+def _t4_wait_parameters(params, period):
+    """Keep saved wait-mode clocks while allowing explicit immediate command gates."""
+    mode = params.get("stand_mode")
+    standing_phase_zero = params.get("standing_phase_zero", False)
+    if type(standing_phase_zero) is not bool:
+        raise ValueError("gait_phase.standing_phase_zero must be a bool")
+    if standing_phase_zero and mode not in ("t4_wait", "command_gate"):
+        raise ValueError("gait_phase.standing_phase_zero requires a supported stand_mode")
+    if mode is None:
+        return None
+    if mode not in ("t4_wait", "command_gate") or not params.get("gate_by_cmd", False):
+        raise ValueError("gait_phase.stand_mode requires t4_wait/command_gate with gate_by_cmd=True")
+    threshold = float(params.get("command_threshold", 0.1))
+    if mode == "command_gate":
+        if not np.isfinite([threshold, period]).all() or threshold < 0.0 or period <= 0.0:
+            raise ValueError("Command gate needs finite threshold>=0 and period>0")
+        return threshold, 0.0, 0.05
+    wait = float(params.get("stop_wait_time", 1.0))
+    tolerance = float(params.get("stop_phase_tolerance", 0.05))
+    if (not np.isfinite([threshold, wait, tolerance, period]).all()
+            or threshold < 0.0 or wait < 0.0 or not 0.0 < tolerance <= 0.05 or period <= 0.0):
+        raise ValueError("T4 gate needs finite threshold>=0, wait>=0, 0<tolerance<=0.05 and period>0")
+    return threshold, wait, tolerance
+
+
+def _t4_wait_phase(state, command, step, step_dt, period, parameters, history, *, immediate=False,
+                   fade_time=0.0):
+    """Advance once per step, retaining the clock through an optional command-gate fade."""
+    threshold, wait, tolerance = parameters
+    moving = bool(np.linalg.norm(command) > np.float32(threshold))
+    if state is None or step < state["step"] or history is not state["history"]:
+        state = {"phase": 0.0, "standing": not moving,
+                 "low_since_step": None if moving else step, "step": step, "history": history}
+    else:
+        # A restart from standing begins at the held boundary; no elapsed standing time is added.
+        if not state["standing"]:
+            state["phase"] = (state["phase"] + (step - state["step"]) * step_dt / period) % 1.0
+        state["step"] = step
+        if moving:
+            state["standing"] = False
+            state["low_since_step"] = None
+        elif immediate:
+            if state["low_since_step"] is None:
+                state["low_since_step"] = step
+            if (state["standing"] or fade_time == 0.0
+                    or (step - state["low_since_step"]) * step_dt >= fade_time):
+                state["phase"], state["standing"] = 0.0, True
+        elif not state["standing"]:
+            if state["low_since_step"] is None:
+                state["low_since_step"] = step
+            if (step - state["low_since_step"]) * step_dt >= wait:
+                if state["phase"] < tolerance:
+                    state["phase"], state["standing"] = 0.0, True
+                elif abs(state["phase"] - 0.5) < tolerance:
+                    state["phase"], state["standing"] = 0.5, True
+    return state, state["phase"], moving
 
 
 class TermGroupedHistory:
@@ -106,8 +164,25 @@ class Policy:
         # legs_static 等"零速静止"策略: gait 相位在零速命令时归零。
         # 直接从 deploy.yaml 的 gait_phase obs 参数自动读 -> 门控策略自动门控, 非门控策略不动。
         gait_params = obs.get("gait_phase", {}).get("params", {})
+        self.gait_t4_parameters = _t4_wait_parameters(gait_params, self.gait_period)
+        self.gait_standing_phase_zero = gait_params.get("standing_phase_zero", False)
+        self.gait_command_gate = gait_params.get("stand_mode") == "command_gate"
+        stop_transition_time = float(cfg.get("command_gate_stop_time", 0.0))
+        if not np.isfinite(stop_transition_time) or stop_transition_time < 0.0:
+            raise ValueError("command_gate_stop_time 必须是有限非负数")
+        self.command_gate_stop_time = (stop_transition_time
+                                      if self.gait_command_gate and self.gait_standing_phase_zero else 0.0)
+        self._t4_gait_state = None
         self.gait_gate_by_cmd = bool(gait_params.get("gate_by_cmd", False))
         self.gait_command_threshold = float(gait_params.get("command_threshold", 0.1))
+        self.gait_yaw_command_threshold = gait_params.get("yaw_command_threshold")
+        if self.gait_yaw_command_threshold is not None:
+            self.gait_yaw_command_threshold = float(self.gait_yaw_command_threshold)
+            if not np.isfinite(self.gait_yaw_command_threshold) or self.gait_yaw_command_threshold < 0.0:
+                raise ValueError("gait_phase.yaw_command_threshold 必须为有限非负数")
+        self.gait_stop_transition_time = float(gait_params.get("stop_transition_time", 0.0))
+        if not np.isfinite(self.gait_stop_transition_time) or self.gait_stop_transition_time < 0.0:
+            raise ValueError("gait_phase.stop_transition_time 必须为有限非负数")
 
         # ---------- 时序 ----------
         self.pub_dt = 1.0 / float(cfg.get("publish_rate", 200))
@@ -130,6 +205,9 @@ class Policy:
         self.hist = TermGroupedHistory(self.term_dims, self.num_history)
         self.run_t0 = None
         self.policy_step = 0
+        self._gait_last_motion_time = -np.inf
+        self._gait_last_step = -1
+        self._gait_history = self.hist
         self._load_policy(os.path.join(run_dir, "exported"))
 
     # ------------------------------------------------------------------ 策略
@@ -172,15 +250,47 @@ class Policy:
         q_sim = self.obs_raw[7:19][self.real2sim]
         qd_sim = self.obs_raw[19:31][self.real2sim]
         phase = 0.0 if self.motion is not None else (self.policy_step * self.step_dt / self.gait_period) % 1.0
-        # 门控策略(legs_static): 零速命令时相位归零, 与训练一致 -> 站立不踏步
+        # 收步动作仍由策略决定；新任务将低于双门限的命令按训练语义归零。
         gait_flag = 1.0
-        if self.gait_gate_by_cmd and np.linalg.norm(self.cmd[:self.num_commands]) < np.float32(
-                self.gait_command_threshold):
-            gait_flag = 0.0
+        command = self.cmd[:self.num_commands]
+        if getattr(self, "gait_t4_parameters", None) is not None:
+            fade_time = getattr(self, "command_gate_stop_time", 0.0)
+            self._t4_gait_state, phase, moving = _t4_wait_phase(
+                self._t4_gait_state, command, self.policy_step, self.step_dt,
+                self.gait_period, self.gait_t4_parameters, self.hist,
+                immediate=getattr(self, "gait_command_gate", False), fade_time=fade_time)
+            if not moving:
+                command = np.zeros_like(command)
+            if self.gait_standing_phase_zero and self._t4_gait_state["standing"]:
+                gait_flag = 0.0
+            elif not moving and self.gait_command_gate and fade_time > 0.0:
+                elapsed = (self.policy_step - self._t4_gait_state["low_since_step"]) * self.step_dt
+                gait_flag = np.clip(1.0 - elapsed / fade_time, 0.0, 1.0)
+        elif self.gait_gate_by_cmd:
+            if self.gait_yaw_command_threshold is None:
+                moving = np.linalg.norm(command) >= np.float32(self.gait_command_threshold)
+            else:
+                moving = (np.linalg.norm(command[:2]) >= np.float32(self.gait_command_threshold)
+                          or abs(command[2]) >= np.float32(self.gait_yaw_command_threshold))
+                if not moving:
+                    command = np.zeros_like(command)
+            if self.gait_stop_transition_time > 0.0:
+                # multi_task 重启时替换历史，步计数回退也视作新一轮。
+                if self.hist is not self._gait_history or self.policy_step < self._gait_last_step:
+                    self._gait_last_motion_time = -np.inf
+                self._gait_history = self.hist
+                self._gait_last_step = self.policy_step
+                now = self.policy_step * self.step_dt
+                if moving:
+                    self._gait_last_motion_time = now
+                gait_flag = np.clip(1.0 - (now - self._gait_last_motion_time)
+                                    / self.gait_stop_transition_time, 0.0, 1.0)
+            else:
+                gait_flag = float(moving)
         feats = {
             "base_ang_vel": self.obs_raw[0:3],
             "projected_gravity": gravity_from_quat(self.obs_raw[3:7]),
-            "velocity_commands": self.cmd[:self.num_commands],
+            "velocity_commands": command,
             "joint_pos_rel": q_sim - self.default_sim,
             "joint_vel_rel": qd_sim,
             "last_action": self.last_action,
@@ -214,17 +324,21 @@ class Policy:
         self.last_action[:] = 0.
         self.hist = TermGroupedHistory(self.term_dims, self.num_history)
         print(f"[policy-check] {x.size}D → {self.num_actions}D；策略 {1/self.step_dt:g}Hz；"
-              f"预热后推理最慢 {max(durations)*1000:.2f}ms")
+              f"预热后推理最慢 {max(durations)*1000:.2f}ms；"
+              f"停步相位渐弱 {self.command_gate_stop_time:g}s")
 
 
 class RL_real(Node, Policy):
     motion = None
     multi = None
     joint_target_limits = False
+    feedback_timeout = 0.15  # s, steady-clock age of joint/IMU samples
+    gate_timeout = 0.25      # s, 20 Hz motor-gate heartbeat
 
     def __init__(self):
         super().__init__("rl_real")
         self.preflight_only = self.declare_parameter("preflight_only", False).value
+        self.headless = self.declare_parameter("headless", False).value
 
         # ---------- 读部署配置 (硬件相关) ----------
         pkg = get_package_share_directory("rl_real_py")
@@ -249,7 +363,11 @@ class RL_real(Node, Policy):
 
         self._motor_vel = np.zeros(12, np.float32)   # 驱动转换后的关节速度 msg.velocity (实机序, 始终记录)
         self._motor_tau = np.zeros(12, np.float32)   # 驱动 effort msg.effort（电流相关、未标定输出力矩） (实机序, 始终记录)
-        self._received_joint = self._received_imu = False
+        self._joint_rx = self._imu_rx = self._gate_rx = -np.inf
+        self._gate_since = -np.inf
+        self.motor_state, self.gate_token = "WAITING", ""
+        self._rearm_token = None
+        self._joy_needs_release = True
         self._prev_buttons = []
         # 指令源由统一状态机合成。
         self._joy_cmd = np.zeros(3, np.float32)
@@ -266,11 +384,14 @@ class RL_real(Node, Policy):
             return
 
         # ---------- 通信 ----------
-        self.create_subscription(JointState, "/left_joint_states", self._on_joint, 5)
-        self.create_subscription(Imu, "/imu", self._on_imu, 5)
+        # 反馈只取最新一帧；等待旧帧重传会让新鲜度保护误触发。
+        live_feedback = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(JointState, "/left_joint_states", self._on_joint, live_feedback)
+        self.create_subscription(Imu, "/imu", self._on_imu, live_feedback)
         # 标准化输入与原始 /joy 隔离，避免 joy_node 的设备相关编号混入控制。
-        self.create_subscription(Joy, "/gamepad", self._on_joy, 5)
-        # 电机状态仅记录告警，不自动中断策略。
+        self.create_subscription(Joy, "/gamepad", self._on_joy, 1)
+        self.create_subscription(String, "/motor_gate", self._on_motor_gate, 1)
+        self.rearm_pub = self.create_publisher(String, "/motor_rearm", 1)
         self.create_subscription(String, "/motor_warn", self._on_motor_warn, 20)
         self.pub = self.create_publisher(Float64MultiArray, "/dog_joint_pos", QoSProfile(depth=1))
         self.create_timer(self.pub_dt, self._tick)
@@ -281,19 +402,29 @@ class RL_real(Node, Policy):
             f"period={self.gait_period}s")
 
     def _current_state_ready(self):
-        """首次接管需要一组可用反馈，以原样保持当前角度。"""
-        reason = None
-        quat_norm = np.linalg.norm(self.obs_raw[3:7].astype(np.float64))
-        if not self._received_joint or not self._received_imu:
-            reason = "尚未收到完整关节或 IMU 反馈"
-        elif not np.all(np.isfinite(self.obs_raw)):
-            reason = "关节/速度/IMU 含 NaN 或 Inf"
-        elif not np.isfinite(quat_norm) or abs(quat_norm - 1.0) > 0.1:
-            reason = f"IMU 四元数无效（范数 {quat_norm:.5f}，应接近 1）"
-        if reason is not None:
-            self.get_logger().warn(f"当前姿态不可接管: {reason}", throttle_duration_sec=1.0)
-            return False
-        return True
+        now = time.monotonic()
+        return (self.motor_state == "READY" and now - self._gate_rx <= self.gate_timeout
+                and self._joint_rx >= self._gate_since and self._imu_rx >= self._gate_since
+                and now - min(self._joint_rx, self._imu_rx) <= self.feedback_timeout)
+
+    def _feedback_fault_detail(self):
+        now = time.monotonic()
+        details = [f"驱动状态={self.motor_state}"]
+        for topic, stamp, limit in (
+                ("/motor_gate", self._gate_rx, self.gate_timeout),
+                ("/left_joint_states", self._joint_rx, self.feedback_timeout),
+                ("/imu", self._imu_rx, self.feedback_timeout)):
+            if not np.isfinite(stamp):
+                details.append(f"{topic}=无有效样本")
+                continue
+            age = now - stamp
+            value = f"{topic}={age * 1000:.1f} ms"
+            if age > limit:
+                value += f"（超过 {limit * 1000:.0f} ms）"
+            if topic != "/motor_gate" and stamp < self._gate_since:
+                value += "（早于本轮接管）"
+            details.append(value)
+        return "，".join(details)
 
     def _capture_current_target(self):
         if not self._current_state_ready():
@@ -305,14 +436,20 @@ class RL_real(Node, Policy):
     # ------------------------------------------------------------------ 主循环
     def _tick(self):
         self.tick += 1
-        self._read_keys()
+        if self.multi.has_target and not self._current_state_ready():
+            self.multi.hardware_fault("接管反馈失效，" + self._feedback_fault_detail())
+        if not self.headless:
+            self._read_keys()
         self.multi.tick()
 
     def _publish_target(self):
+        if not self.multi.has_target or not self._current_state_ready():
+            return
         if self.target_pub.shape != (12,) or not np.isfinite(self.target_pub).all():
             self.get_logger().warn("下发目标维度错误或含 NaN/Inf，拒绝发布")
             return
         m = Float64MultiArray()
+        m.layout.dim = [MultiArrayDimension(label=self.gate_token, size=12, stride=12)]
         m.data = self.target_pub.tolist()
         self.pub.publish(m)
 
@@ -321,17 +458,55 @@ class RL_real(Node, Policy):
         self.cmd[:] = 0.0
         self._kb_cmd[:] = 0.0
         self._joy_cmd[:] = 0.0
-        self._last_joy_rx = -1e9
 
     # ------------------------------------------------------------------ 回调
     def _on_motor_warn(self, msg):
-        """只报告电机状态，不改变控制状态。"""
+        """Human-readable diagnostics. The driver's token gates every target."""
         self.get_logger().error(f"/motor_warn: {msg.data}")
 
+    def _on_motor_gate(self, msg):
+        state, _, token = msg.data.partition(":")
+        if state not in ("WAITING", "ENABLING", "READY", "FAULT") or not token:
+            self._gate_rx = -np.inf
+            return
+        self._gate_rx = time.monotonic()
+        if (state, token) == (self.motor_state, self.gate_token):
+            return
+        previous_state, previous_token = self.motor_state, self.gate_token
+        self.motor_state, self.gate_token = state, token
+        self._gate_since = self._gate_rx
+        if state == "FAULT" or self.multi.has_target:
+            self.multi.hardware_fault(f"电机驱动进入 {state}，已撤销旧目标")
+        if self.multi.state == "hardware_fault" and state != "FAULT":
+            if previous_state == "FAULT" and self._rearm_token == previous_token:
+                self.multi.change("wait_current", "重新验收实测姿态")
+        self._rearm_token = None
+
+    def _request_rearm(self):
+        if time.monotonic() - self._gate_rx > self.gate_timeout:
+            return self.multi.reject("驱动心跳超时；等故障排除后再按 Back")
+        if self.motor_state == "FAULT":
+            msg = String(data=self.gate_token)
+            self.rearm_pub.publish(msg)
+            self._rearm_token = self.gate_token
+            print("[恢复] 已向驱动请求重新验收；故障尚未排除时，请排除后再按 Back。", flush=True)
+            return True
+        if not self._current_state_ready():
+            return self.multi.reject("仍在等待有效的电机及 IMU 反馈")
+        self.multi.change("wait_current", "人工确认重新接管")
+        return True
+
+    def _sample_time(self, header):
+        # Reject queued ROS messages from before takeover, including after executor stalls.
+        stamp = header.stamp
+        age = (self.get_clock().now().nanoseconds - (stamp.sec * 10**9 + stamp.nanosec)) * 1e-9
+        return time.monotonic() - max(0., age) if -0.02 <= age <= self.feedback_timeout else -np.inf
+
     def _on_joint(self, msg):
-        if len(msg.position) < 12 or len(msg.velocity) < 12:
-            self._received_joint = False
-            self.get_logger().warn("当前姿态需要完整的 12 关节位置和速度", throttle_duration_sec=1.0)
+        if (list(msg.name) != self.real_joint_names or len(msg.position) != 12
+                or len(msg.velocity) != 12 or not np.isfinite([msg.position, msg.velocity]).all()):
+            self._joint_rx = -np.inf
+            self.get_logger().warn("关节名称、顺序或位置/速度无效", throttle_duration_sec=1.0)
             return
         self.obs_raw[7:19] = np.asarray(msg.position[:12], np.float32)
         self._motor_vel = np.asarray(msg.velocity[:12], np.float32)
@@ -339,26 +514,47 @@ class RL_real(Node, Policy):
         # effort 只记录；驱动已经转换为关节方向。
         if len(msg.effort) >= 12:
             self._motor_tau = np.asarray(msg.effort[:12], np.float32)
-        self._received_joint = True
+        self._joint_rx = self._sample_time(msg.header)
 
     def _on_imu(self, msg):
         # IMU 相对机体绕前进方向 x 轴旋转 180°: x 不变, y/z 反向。
         self.obs_raw[0:3] = [msg.angular_velocity.x, -msg.angular_velocity.y, -msg.angular_velocity.z]
         w, x, y, z = msg.orientation.w, msg.orientation.x, msg.orientation.y, msg.orientation.z
         self.obs_raw[3:7] = [x, -w, -z, y]  # q_body = q_imu ⊗ q_x(-180°)
-        self._received_imu = True
+        valid = np.isfinite(self.obs_raw[:7]).all() and abs(np.linalg.norm(self.obs_raw[3:7]) - 1.) <= 0.1
+        self._imu_rx = self._sample_time(msg.header) if valid else -np.inf
 
     def _on_joy(self, msg):
         axes = np.asarray(msg.axes, np.float32)
         if axes.shape != (6,) or len(msg.buttons) < 15 or not np.isfinite(axes).all():
             self.get_logger().warn("忽略格式错误的 /gamepad 消息", throttle_duration_sec=1.0)
             return
-        # SDL: LEFTY=1、LEFTX=0、RIGHTX=2；扳机 4/5 不参与速度控制。
-        axes = axes[[1, 0, 2]]
-        axes = np.where(np.abs(axes) > self.deadzone, axes, 0.0)
-        # 比例式(回中即0)；手柄停发时由状态机归零。
-        self._joy_cmd[:] = axes * np.where(axes >= 0.0, self.cmd_max, -self.cmd_min)
-        self._last_joy_rx = time.monotonic()
+        now = time.monotonic()
+        if now - self._last_joy_rx >= self.ctrl_timeout:
+            self._joy_needs_release = True
+            self._joy_cmd[:] = 0.
+            if self.multi.joy_move_mode == "dpad":
+                self.multi.joy_wait_neutral = True
+        self._last_joy_rx = now
+        if self.multi.state == "wait_current":
+            self._joy_needs_release = True
+            self._prev_buttons = list(msg.buttons)
+            return
+        if self._joy_needs_release:
+            self._prev_buttons = list(msg.buttons)
+            if not any(msg.buttons) and np.all(np.abs(axes[:4]) <= self.deadzone):
+                self._joy_needs_release = False
+                self.multi.joy_wait_neutral = False
+            return
+        if self.multi.state == "hardware_fault":
+            back = self.multi.buttons["back"]
+            if back < len(msg.buttons) and msg.buttons[back] and (
+                    back >= len(self._prev_buttons) or not self._prev_buttons[back]):
+                self._request_rearm()
+            self._prev_buttons = list(msg.buttons)
+            return
+        # Stick inputs are proportional; D-pad holds constant 0.3 m/s and returns to 0 on release.
+        self._joy_cmd[:] = self.multi.movement_command(axes, msg.buttons)
         self.multi.joy(msg)
 
     def _read_keys(self):
@@ -437,6 +633,9 @@ def main(args=None):
     try:
         node = RL_real()
         if node.preflight_only:
+            return
+        if node.headless:
+            rclpy.spin(node)
             return
         if not sys.stdin.isatty():
             raise RuntimeError("实机控制需要交互终端；仅离线预检可使用 preflight_only:=true")
