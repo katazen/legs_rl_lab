@@ -65,7 +65,7 @@ def _t4_wait_phase(state, command, step, step_dt, period, parameters, history, *
                    fade_time=0.0, hold_active=False):
     """Advance once per step, retaining the clock through an optional command-gate fade."""
     threshold, wait, tolerance = parameters
-    moving = bool(np.linalg.norm(command) > np.float32(threshold))
+    moving = bool(np.linalg.norm(command) >= np.float32(threshold))
     if state is None or step < state["step"] or history is not state["history"]:
         state = {"phase": 0.0, "standing": not moving,
                  "low_since_step": None if moving else step, "step": step, "history": history}
