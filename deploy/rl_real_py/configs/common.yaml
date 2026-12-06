@@ -9,6 +9,11 @@ tasks:
 publish_rate: 200
 # command_gate 模型的低速停步相位渐弱秒数；松开方向键/摇杆回零走此过渡，控制中单按 Back 直接退出控制并保持当前姿态。
 command_gate_stop_time: 0.5
+# 速度指令加速度斜率限幅 [vx, vy, yaw]（m/s², m/s², rad/s²），防止前后急反转阶跃冲击。
+command_slew_rate: [1.0, 0.6, 2.0]
+# 行走松手收步时，若机身倾角 > 5° 或俯仰/横滚角速度 > 0.8 rad/s，暂缓相位衰减直至站稳。
+command_gate_hold_tilt_deg: 5.0
+command_gate_hold_ang_vel: 0.8
 # 限制左右横移最快 0.14 m/s（压低 2 关节向内摆角 < 7° 且稳过 0.10 起步阈值）；前后与转向保持训练范围。
 velocity_command_limits:
   lin_vel_x: [-0.3, 0.5]

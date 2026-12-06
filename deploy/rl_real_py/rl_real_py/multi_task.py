@@ -297,8 +297,13 @@ class MultiTaskController:
                 if self.joy_move_mode == "dpad" and n._last_joy_rx >= 0.:
                     self.joy_wait_neutral = True
             joy = n._joy_cmd
-            desired = np.clip(n._kb_cmd + joy, n.cmd_min, n.cmd_max) if self.state == "walking" else np.zeros(3)
-            n.cmd[:] = desired
+            desired = np.clip(n._kb_cmd + joy, n.cmd_min, n.cmd_max) if self.state == "walking" else np.zeros(3, np.float32)
+            slew = getattr(n, "cmd_slew_rate", None)
+            if slew is not None and self.state == "walking":
+                max_step = slew * n.pub_dt
+                n.cmd[:] = n.cmd + np.clip(desired - n.cmd, -max_step, max_step)
+            else:
+                n.cmd[:] = desired
             p.cmd[:] = n.cmd
             if n.tick % n.decimation == 0:
                 try:
