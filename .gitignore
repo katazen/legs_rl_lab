@@ -8,13 +8,14 @@
 **/*.dmp
 **/.thumbs
 
-# No USD files allowed in the repo (except active nlegs_v2 W1196 asset)
+# No USD files allowed in the repo (except active nlegs_v2 & nlegs_v3 W1196 assets)
 **/*.usd
 **/*.usda
 **/*.usdc
 **/*.usdz
 **/*.usd.bak
 !source/legs_rl_lab/legs_rl_lab/assets/nlegs_v2/w1196/**/*.usd
+!source/legs_rl_lab/legs_rl_lab/assets/nlegs_v3/w1196/**/*.usd
 
 # Python
 .DS_Store

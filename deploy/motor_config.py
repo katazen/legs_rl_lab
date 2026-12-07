@@ -20,8 +20,9 @@ def load_motors(path=CONFIG):
     if [j["name"] for j in joints] != REAL_NAMES:
         raise ValueError("电机顺序必须为 L1..L6,R1..R6")
     for i, joint in enumerate(joints):
-        if joint["model"] != ("small" if i % 6 == 5 else "large"):
-            raise ValueError("只有 ankle roll 使用 small")
+        allowed = ("small", "large") if i % 6 == 5 else ("large",)
+        if joint["model"] not in allowed:
+            raise ValueError("仅 ankle roll 允许使用 small，其余关节须为 large")
         if joint["direction"] not in (-1, 1):
             raise ValueError("direction 必须为 +/-1")
         if (joint["slave_id"], joint["master_id"]) != (

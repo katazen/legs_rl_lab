@@ -1,4 +1,4 @@
-"""实机策略切换；方向键按次调速，方向键行走时 B 清零速度。"""
+"""实机策略切换；默认摇杆控速，RB 切方向键按住恒定 0.3 m/s（松开归零），Back 退出控制并保持当前姿态。"""
 
 from pathlib import Path
 import time
@@ -11,6 +11,7 @@ from .rl_real_common import Policy, TermGroupedHistory
 
 class MultiTaskController:
     KEYS = {"1": "walk", "2": "crouch", "3": "rise", "4": "return_stand", "0": "stop", "r": "reset"}
+    DPAD_SPEED = 0.3
     joy_move_mode = "stick"
     joy_wait_neutral = False
 
@@ -89,7 +90,7 @@ class MultiTaskController:
         self.end_announced = False
         self.key_escape = False
         if not getattr(node, "preflight_only", False):
-            print("[注意] 摇杆模式 B 无功能；方向键行走时 B 清零速度，方向键非行走时 B 中断并保持目标。4 须扶稳/吊起。")
+            print("[注意] 默认左摇杆控速，RB 切换方向键按住恒定 0.3m/s（松开归零）；B 无功能；控制中单按 Back/0 退出控制并保持当前姿态；4/LB+Start 须扶稳/吊起。")
             self.show_status()
 
     def _calibrate_crouch(self, calibration):
@@ -99,22 +100,19 @@ class MultiTaskController:
 
     def show_status(self):
         crouch_key = "；2/LB+X 下蹲" if "crouch" in self.policies else ""
-        move_input = "左摇杆" if self.joy_move_mode == "stick" else "左方向键每按一次增减0.1m/s"
-        b_action = "B 无功能"
-        if self.joy_move_mode == "dpad":
-            b_action = "B 清零全部速度、策略继续" if self.state == "walking" else "B 中断并保持目标"
+        move_input = "左摇杆" if self.joy_move_mode == "stick" else f"方向键按住{self.DPAD_SPEED:g}m/s(松开归零)"
         label, actions = {
             "wait_current": ("等待关节/IMU", "收到后保持当前姿态"),
-            "hardware_fault": ("硬件掉线，行走已撤销", "扶稳，排除故障，松开手柄后按 Back/R 重新接管"),
+            "hardware_fault": ("硬件掉线，控制已撤销", "扶稳，排除故障，松开手柄后按 Back/R 重新接管"),
             "stand_ready": ("保持当前姿态", f"站姿符合条件后 1/LB+A 走路{crouch_key}；4/LB+Start 慢回准备姿态"),
             "crouch_ready": ("下蹲就绪", "3/LB+Y 起身；4/LB+Start 慢回站姿"),
-            "walking": ("行走中", f"0/Start 立即停策略并回站姿；W/S 前后 A/D 左右 Q/E 转向；{move_input}移动、右摇杆转向；RB 切换移动输入；空格零速"),
-            "standing_transition": ("慢回站姿中", "请等待，不能切换"),
-            "lowering": ("下蹲中", "请等待，不能切换"),
-            "rising": ("起身中", "请等待，不能切换"),
-            "stopped": ("手柄中断", "R/Back 解锁；4/LB+Start 慢回站姿"),
+            "walking": ("行走中", f"0/Back 退出控制并保持当前姿态；W/S 前后 A/D 左右 Q/E 转向；{move_input}、右摇杆转向；RB 切换摇杆/方向键；空格零速"),
+            "standing_transition": ("慢回站姿中", "0/Back 随时停下保持当前姿态；否则请等待完成"),
+            "lowering": ("下蹲中", "0/Back 随时停下保持当前姿态"),
+            "rising": ("起身中", "0/Back 随时停下保持当前姿态"),
+            "stopped": ("人工中断", "R/Back 解锁；4/LB+Start 慢回站姿"),
         }[self.state]
-        print(f"[操作提示] {label} | {actions} | {b_action}", flush=True)
+        print(f"[操作提示] {label} | {actions}", flush=True)
 
     def change(self, state, reason):
         self.state = state
@@ -194,16 +192,17 @@ class MultiTaskController:
                         "人工解除中断；仍需手动选择任务")
             return True
         if task == "stop":
-            if self.state == "walking":
-                goal = self.pose_q["stand"]
+            if self.state in ("walking", "standing_transition", "lowering", "rising"):
+                hold_q = n.obs_raw[7:19].copy()
                 self.active = self.pending_target = None
                 n._clear_cmd_sources()
                 n._close_log()
-                n.target_real = n.target_pub = goal.copy()
-                self.change("stand_ready", "走路策略已停止，直接下发默认站姿")
+                n.target_real = hold_q.copy()
+                n.target_pub = hold_q.copy()
+                self.change(self.closest_pose() + "_ready", "控制已退出，保持当前实测姿态（不再下发新目标）")
                 n._publish_target()
                 return True
-            return self.reject("停步回站姿只用于走路")
+            return self.reject("当前未在执行控制，已在保持状态")
         required = {"walk": "stand_ready", "crouch": "stand_ready", "rise": "crouch_ready"}
         if task not in required or self.state != required[task] or self.active == task:
             label = {"walk": "走路", "crouch": "下蹲", "rise": "起身"}.get(task, task)
@@ -298,8 +297,13 @@ class MultiTaskController:
                 if self.joy_move_mode == "dpad" and n._last_joy_rx >= 0.:
                     self.joy_wait_neutral = True
             joy = n._joy_cmd
-            desired = np.clip(n._kb_cmd + joy, n.cmd_min, n.cmd_max) if self.state == "walking" else np.zeros(3)
-            n.cmd[:] = desired
+            desired = np.clip(n._kb_cmd + joy, n.cmd_min, n.cmd_max) if self.state == "walking" else np.zeros(3, np.float32)
+            slew = getattr(n, "cmd_slew_rate", None)
+            if slew is not None and self.state == "walking":
+                max_step = slew * n.pub_dt
+                n.cmd[:] = n.cmd + np.clip(desired - n.cmd, -max_step, max_step)
+            else:
+                n.cmd[:] = desired
             p.cmd[:] = n.cmd
             if n.tick % n.decimation == 0:
                 try:
@@ -362,20 +366,17 @@ class MultiTaskController:
         stick = np.asarray(axes, np.float32)[[1, 0, 2]]
         stick = np.where(np.abs(stick) > self.n.deadzone, stick, 0.)
         if self.joy_wait_neutral:
-            b_index = self.buttons["b"]
-            b_down = self.joy_move_mode == "dpad" and b_index < len(buttons) and buttons[b_index] == 1
-            if not np.any(stick) and not any(buttons[11:15]) and not b_down:
+            if not np.any(stick) and not any(buttons[11:15]):
                 self.joy_wait_neutral = False
             return np.zeros(3, np.float32)
         command = stick * np.where(stick >= 0.0, self.n.cmd_max, -self.n.cmd_min)
         if self.joy_move_mode == "dpad":
-            def edge(index):
-                return int(buttons[index] == 1 and (
-                    index >= len(self.n._prev_buttons) or self.n._prev_buttons[index] != 1))
-            delta = np.array([edge(11) - edge(12), edge(13) - edge(14)], np.float32)
-            # Store physical m/s, not normalized stick amplitudes: one press is always 0.1.
-            command[:2] = np.clip(np.round(self.n._joy_cmd[:2] + 0.1 * delta, 6),
-                                  self.n.cmd_min[:2], self.n.cmd_max[:2])
+            up = int(len(buttons) > 11 and buttons[11] == 1)
+            down_b = int(len(buttons) > 12 and buttons[12] == 1)
+            left = int(len(buttons) > 13 and buttons[13] == 1)
+            right = int(len(buttons) > 14 and buttons[14] == 1)
+            dpad_xy = np.array([up - down_b, left - right], np.float32) * self.DPAD_SPEED
+            command[:2] = np.clip(dpad_xy, self.n.cmd_min[:2], self.n.cmd_max[:2])
         return command
 
     def joy(self, msg):
@@ -385,17 +386,14 @@ class MultiTaskController:
             return i < len(buttons) and buttons[i] == 1
         def pressed(name):
             return down(name, msg.buttons) and not down(name, n._prev_buttons)
-        if down("b", msg.buttons) and self.joy_move_mode == "dpad" and self.state == "walking":
-            n._clear_cmd_sources()
-            self.joy_wait_neutral = True
-            if pressed("b"):
-                print("[手柄速度] B 已清零前后、左右和转向速度；策略继续。松开 B、方向键和摇杆后再操作。", flush=True)
-        elif self.joy_move_mode == "dpad" and pressed("b"):
-            self.request("halt")
-        elif pressed("back"):
-            self.request("reset")
+        if pressed("back"):
+            if self.state in ("walking", "standing_transition", "lowering", "rising"):
+                self.request("stop")
+            else:
+                self.request("reset")
         elif pressed("start"):
-            self.request("return_stand" if down("lb", msg.buttons) else "stop")
+            if down("lb", msg.buttons):
+                self.request("return_stand")
         elif down("lb", msg.buttons):
             for button, task in (("a", "walk"), ("x", "crouch"), ("y", "rise")):
                 if pressed(button):
@@ -405,7 +403,7 @@ class MultiTaskController:
             self.joy_move_mode = "dpad" if self.joy_move_mode == "stick" else "stick"
             self.joy_wait_neutral = True
             n._joy_cmd[:] = 0.
-            label = "方向键按次调速（每次±0.1m/s，B 清零）" if self.joy_move_mode == "dpad" else "左摇杆"
+            label = f"方向键按住移动（恒定 {self.DPAD_SPEED:g} m/s，松开归零）" if self.joy_move_mode == "dpad" else "左摇杆"
             print(f"[手柄移动输入] 已切换为{label}；松开方向键、左摇杆和右摇杆横轴后生效。键盘指令保持不变。", flush=True)
         n._prev_buttons = list(msg.buttons)
         if self.state != "walking":

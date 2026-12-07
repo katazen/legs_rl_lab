@@ -60,7 +60,8 @@ public:
       const auto type = j["model"].as<std::string>();
       const auto limits = cfg["models"][type];
       direction_[i] = j["direction"].as<int>();
-      if (j["name"].as<std::string>() != name || type != (i % 6 == 5 ? "small" : "large") ||
+      const bool valid_type = (i % 6 == 5) ? (type == "small" || type == "large") : (type == "large");
+      if (j["name"].as<std::string>() != name || !valid_type ||
           std::abs(direction_[i]) != 1 || j["slave_id"].as<int>() != ids[i % 6] ||
           j["master_id"].as<int>() != ids[i % 6] + 16)
         throw std::invalid_argument("关节顺序/型号/CAN ID/方向无效");

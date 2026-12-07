@@ -62,10 +62,10 @@ def _t4_wait_parameters(params, period):
 
 
 def _t4_wait_phase(state, command, step, step_dt, period, parameters, history, *, immediate=False,
-                   fade_time=0.0):
+                   fade_time=0.0, hold_active=False):
     """Advance once per step, retaining the clock through an optional command-gate fade."""
     threshold, wait, tolerance = parameters
-    moving = bool(np.linalg.norm(command) > np.float32(threshold))
+    moving = bool(np.linalg.norm(command) >= np.float32(threshold))
     if state is None or step < state["step"] or history is not state["history"]:
         state = {"phase": 0.0, "standing": not moving,
                  "low_since_step": None if moving else step, "step": step, "history": history}
@@ -76,6 +76,9 @@ def _t4_wait_phase(state, command, step, step_dt, period, parameters, history, *
         state["step"] = step
         if moving:
             state["standing"] = False
+            state["low_since_step"] = None
+        elif hold_active and not state["standing"]:
+            # Body is still tilted/rocking after walk->stop; pause phase fade until upright.
             state["low_since_step"] = None
         elif immediate:
             if state["low_since_step"] is None:
@@ -172,6 +175,20 @@ class Policy:
             raise ValueError("command_gate_stop_time 必须是有限非负数")
         self.command_gate_stop_time = (stop_transition_time
                                       if self.gait_command_gate and self.gait_standing_phase_zero else 0.0)
+        hold_tilt = float(cfg.get("command_gate_hold_tilt_deg", 0.0))
+        hold_w = float(cfg.get("command_gate_hold_ang_vel", 0.0))
+        if not np.isfinite([hold_tilt, hold_w]).all() or hold_tilt < 0.0 or hold_w < 0.0:
+            raise ValueError("command_gate_hold_tilt_deg / command_gate_hold_ang_vel 必须为有限非负数")
+        self.command_gate_hold_tilt_deg = hold_tilt if self.gait_command_gate else 0.0
+        self.command_gate_hold_ang_vel = hold_w if self.gait_command_gate else 0.0
+        slew_raw = cfg.get("command_slew_rate", None)
+        if slew_raw is not None:
+            slew = np.asarray(slew_raw, np.float32)
+            if slew.shape != (3,) or not np.isfinite(slew).all() or np.any(slew <= 0.0):
+                raise ValueError("command_slew_rate 必须为 3 个有限正数 [ax, ay, awz]")
+            self.cmd_slew_rate = slew
+        else:
+            self.cmd_slew_rate = None
         self._t4_gait_state = None
         self.gait_gate_by_cmd = bool(gait_params.get("gate_by_cmd", False))
         self.gait_command_threshold = float(gait_params.get("command_threshold", 0.1))
@@ -255,17 +272,31 @@ class Policy:
         command = self.cmd[:self.num_commands]
         if getattr(self, "gait_t4_parameters", None) is not None:
             fade_time = getattr(self, "command_gate_stop_time", 0.0)
+            hold_tilt = getattr(self, "command_gate_hold_tilt_deg", 0.0)
+            hold_w = getattr(self, "command_gate_hold_ang_vel", 0.0)
+            hold_active = False
+            if hold_tilt > 0.0 or hold_w > 0.0:
+                g_body = gravity_from_quat(self.obs_raw[3:7])
+                tilt_deg = float(np.degrees(np.arccos(np.clip(-g_body[2], -1.0, 1.0))))
+                w_xy = float(np.hypot(self.obs_raw[0], self.obs_raw[1]))
+                hold_active = ((hold_tilt > 0.0 and tilt_deg > hold_tilt)
+                               or (hold_w > 0.0 and w_xy > hold_w))
             self._t4_gait_state, phase, moving = _t4_wait_phase(
                 self._t4_gait_state, command, self.policy_step, self.step_dt,
                 self.gait_period, self.gait_t4_parameters, self.hist,
-                immediate=getattr(self, "gait_command_gate", False), fade_time=fade_time)
+                immediate=getattr(self, "gait_command_gate", False), fade_time=fade_time,
+                hold_active=hold_active)
             if not moving:
                 command = np.zeros_like(command)
             if self.gait_standing_phase_zero and self._t4_gait_state["standing"]:
                 gait_flag = 0.0
             elif not moving and self.gait_command_gate and fade_time > 0.0:
-                elapsed = (self.policy_step - self._t4_gait_state["low_since_step"]) * self.step_dt
-                gait_flag = np.clip(1.0 - elapsed / fade_time, 0.0, 1.0)
+                low_since = self._t4_gait_state["low_since_step"]
+                if low_since is None:
+                    gait_flag = 1.0
+                else:
+                    elapsed = (self.policy_step - low_since) * self.step_dt
+                    gait_flag = np.clip(1.0 - elapsed / fade_time, 0.0, 1.0)
         elif self.gait_gate_by_cmd:
             if self.gait_yaw_command_threshold is None:
                 moving = np.linalg.norm(command) >= np.float32(self.gait_command_threshold)
@@ -553,7 +584,7 @@ class RL_real(Node, Policy):
                 self._request_rearm()
             self._prev_buttons = list(msg.buttons)
             return
-        # Stick inputs are proportional; D-pad linear speeds latch on rising edges.
+        # Stick inputs are proportional; D-pad holds constant 0.3 m/s and returns to 0 on release.
         self._joy_cmd[:] = self.multi.movement_command(axes, msg.buttons)
         self.multi.joy(msg)
 
